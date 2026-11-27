@@ -25,12 +25,14 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
-DATA = os.path.join(ROOT, 'dataSave')
-DEATHS = os.path.join(DATA, 'deaths')
-CACHE = os.path.join(DATA, 'viewer_cache')
+sys.path.insert(0, ROOT)
+import antz_paths  # noqa: E402  (small data in dataSave/, bulk on the data drive)
+DATA = antz_paths.DATA
+DEATHS = antz_paths.DEATHS
+CACHE = antz_paths.CACHE
 REPORTS = os.path.join(ROOT, 'reports')
-CAPTURES = os.path.join(DATA, 'captures')
-TIMELAPSES = os.path.join(DATA, 'timelapses')
+CAPTURES = antz_paths.CAPTURES
+TIMELAPSES = antz_paths.TIMELAPSES
 
 BIN = 1000  # steps per series bin
 

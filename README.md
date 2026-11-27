@@ -41,7 +41,7 @@ python main.py [options]
 | `--fullscreen` | Fullscreen on a desktop monitor; resolution auto-detected |
 | `--monitor N` | Which monitor to use with `--fullscreen` (0=primary, 1=second, ...) |
 | `--size WxH` | Window/world size in pixels for windowed or headless runs, e.g. `2000x2000` (default `1000x1000`; ignored with `--pi`/`--fullscreen`) |
-| `--capture N` | Timelapse: save a clean PNG frame (no HUD) every N sim steps to `dataSave/captures/{runID}/` |
+| `--capture N` | Timelapse: save a clean PNG frame (no HUD) every N sim steps to `<bulk>/captures/{runID}/` |
 | `--profile N` | Run N frames under cProfile, print hotspots, save `dataSave/profile_last.pstats`, exit |
 
 ### Examples
@@ -82,7 +82,7 @@ python main.py --size 2000x2000 --capture 100
 record_timelapse.bat --load --paths
 ```
 
-Frames are saved as `dataSave/captures/{runID}/frame_000001.png`, `frame_000002.png`, ...
+Frames are saved as `<bulk>/captures/{runID}/frame_000001.png` (see Data Files), `frame_000002.png`, ...
 sequentially numbered and HUD-free, so one run = one folder = one video. Assemble with
 ffmpeg from inside the capture folder:
 
@@ -175,11 +175,20 @@ Top-right corner shows:
 
 ## Data Files
 
-Saved data is stored in the `dataSave/` folder:
-- **dataSave/best/**: Best performers (load from here)
-- **dataSave/archive/**: Older/lower-performing files
-- **dataSave/deaths/**: Per-death JSONL log, one file per Run ID
-- Each `BestAnts` JSON contains top 200 ant brains with fitness scores
+Data is split between the project and a bulk data drive (see `antz_paths.py`):
+
+**Project `dataSave/`** (small, kept on C:):
+- **best/**: the `--load` seed pool. Promote a run into it with `python promote_run.py <runID> --top 1`
+- **{runID}.manifest.json**: per-run flags/world size/commit
+- **viewer_cache/**: distilled series for the web viewer
+
+**Bulk folder** (`Q:\PROJECTS\ANTZ` on the desktop; override with the `ANTZ_BULK_DIR`
+env var; machines without it, like the Pi, fall back to `dataSave/`):
+- **deaths/**: per-death JSONL logs + `{runID}.resets.jsonl`
+- **captures/{runID}/**: timelapse frames
+- **timelapses/**: assembled videos
+- **recordings/**: SVG/PDF path recordings
+- **snapshots/**: per-run autosaves (newest 5 per run). Each `BestAnts` JSON holds the top 200 brains with fitness scores
 
 ## Sim history viewer (web)
 
@@ -202,7 +211,7 @@ interval and code commit.
 
 ## Observability: per-death log + analyzer
 
-Every ant death appends one JSON line to `dataSave/deaths/{runID}.jsonl`. Each line includes:
+Every ant death appends one JSON line to `<bulk>/deaths/{runID}.jsonl`. Each line includes:
 
 - `step`, `antID`, `birth_step`, `lifespan`
 - `food_consumed`, `farthest`, `carrying_at_death`
@@ -240,7 +249,7 @@ The death log file persists across runs, so you can also analyze prior runs offl
 ## Recording paths for a drawing machine (SVG + PDF)
 
 Press `V` to **start** recording, `V` again to **stop**. The result is written to
-`dataSave/recordings/` as both an `.svg` (for a pen plotter / drawing machine) and
+`<bulk>/recordings/` as both an `.svg` (for a pen plotter / drawing machine) and
 a `.pdf` (dependency-free, for preview/print). Paths are in world-tile coordinates,
 so the drawing has the same proportions as the field.
 

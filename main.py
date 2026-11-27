@@ -12,6 +12,7 @@ import numpy as np
 import sys
 
 import argparse
+import antz_paths
 
 # Pi-specific imports
 try:
@@ -1159,7 +1160,7 @@ class AntColony:
         # Format per line: {step, antID, food_consumed, lifespan, fitness_final,
         #                   fitness_breakdown, brain_size, brain_hash, ...}
         try:
-            death_log_dir = os.path.join('dataSave', 'deaths')
+            death_log_dir = antz_paths.DEATHS
             os.makedirs(death_log_dir, exist_ok=True)
             self.deathLogPath = os.path.join(death_log_dir, f'{self.runID}.jsonl')
             self.deathLogFile = open(self.deathLogPath, 'a', encoding='utf-8')
@@ -1767,7 +1768,8 @@ class AntColony:
         # Log the reset so analysis can align lineages/foraging windows with
         # world changes instead of inferring them.
         try:
-            resets_path = os.path.join('dataSave', 'deaths', f'{self.runID}.resets.jsonl')
+            os.makedirs(antz_paths.DEATHS, exist_ok=True)
+            resets_path = os.path.join(antz_paths.DEATHS, f'{self.runID}.resets.jsonl')
             with open(resets_path, 'a') as rf:
                 rf.write(json.dumps({"step": self.totalSteps, "reason": reason,
                                      "move_nest": move_nest,
@@ -1848,7 +1850,7 @@ class AntColony:
         if not paths:
             print("[REC] Nothing to save (no completed paths were captured).")
             return
-        rec_dir = os.path.join("dataSave", "recordings")
+        rec_dir = antz_paths.RECORDINGS
         try:
             os.makedirs(rec_dir, exist_ok=True)
             base = f"rec_{self.runID}_{self.recordSession:03d}"
@@ -4277,7 +4279,8 @@ class AntColony:
         #today Timecode
         tCode = time.strftime("%Y%m%d-%H%M%S")
         filename = f'{self.runID}_{tCode}.json'
-        pathSave = f'dataSave/{filename}'
+        os.makedirs(antz_paths.SNAPSHOTS, exist_ok=True)
+        pathSave = os.path.join(antz_paths.SNAPSHOTS, filename)
         print(f'Saving to file: {filename}')
         try:
             with open(pathSave, 'w') as f:
@@ -4299,14 +4302,14 @@ class AntColony:
         chronological. Only touches THIS run's files - never other runs."""
         try:
             prefix = f'{self.runID}_'
-            files = [f for f in os.listdir('dataSave')
+            files = [f for f in os.listdir(antz_paths.SNAPSHOTS)
                      if f.startswith(prefix) and f.endswith('.json')]
             if len(files) <= keep:
                 return
             files.sort()
             for old in files[:-keep]:
                 try:
-                    os.remove(os.path.join('dataSave', old))
+                    os.remove(os.path.join(antz_paths.SNAPSHOTS, old))
                 except OSError:
                     pass
         except Exception:
@@ -4591,7 +4594,7 @@ class Game:
         parser.add_argument('--profile', type=int, default=0, metavar='N',
                             help='Profile N frames with cProfile, print the hotspots, then exit')
         parser.add_argument('--capture', type=int, default=0, metavar='N',
-                            help='Timelapse: save a PNG frame every N sim steps to dataSave/captures/{runID}/ (graphical modes only)')
+                            help='Timelapse: save a PNG frame every N sim steps to <bulk>/captures/{runID}/ (graphical modes only)')
         parser.add_argument('--size', type=str, default=None, metavar='WxH',
                             help='Window/world size in pixels for windowed or headless mode, e.g. 2000x2000 (default 1000x1000; ignored with --pi / --fullscreen)')
         args = parser.parse_args()
@@ -5041,7 +5044,7 @@ class Game:
             # frames are clean world views ready to assemble into a video.
             if self.captureEvery > 0 and self.antColony.totalSteps >= self.nextCaptureStep:
                 if self.captureDir is None:
-                    self.captureDir = os.path.join('dataSave', 'captures', self.antColony.runID)
+                    self.captureDir = os.path.join(antz_paths.CAPTURES, self.antColony.runID)
                     os.makedirs(self.captureDir, exist_ok=True)
                     print(f'[CAPTURE] Timelapse frames -> {self.captureDir} (every {self.captureEvery} steps)')
                 self.captureCount += 1

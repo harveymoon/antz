@@ -1,6 +1,6 @@
 """
 Find the highest-fitness saves from a specific run ID and copy them to dataSave/best/.
-The originals stay in dataSave/ untouched.
+The originals stay in the snapshots folder (antz_paths.SNAPSHOTS) untouched.
 
 Usage: python promote_run.py <runID> [--top 30]
 """
@@ -10,6 +10,8 @@ import multiprocessing as mp
 import os
 import shutil
 import sys
+
+import antz_paths
 
 
 def max_fitness(filepath):
@@ -27,8 +29,8 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('run_id', help='8-char run id, e.g. 1efe5c0d')
     ap.add_argument('--top', type=int, default=30)
-    ap.add_argument('--src', default='dataSave')
-    ap.add_argument('--dst', default='dataSave/best')
+    ap.add_argument('--src', default=antz_paths.SNAPSHOTS)
+    ap.add_argument('--dst', default=antz_paths.BEST)
     args = ap.parse_args()
 
     files = [os.path.join(args.src, f) for f in os.listdir(args.src)

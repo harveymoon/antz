@@ -32,7 +32,19 @@ MIN_BRAIN_SIZE = 24
 MAX_BRAIN_SIZE = 128
 
 # Pheromone limits
-MAX_PHEROMONE = 10  # Maximum pheromone value per cell
+MAX_PHEROMONE = 10  # Hard cap on a cell's pheromone value
+# Deposit strength right at the source (nest / food pickup). A cell holds the
+# STRONGEST deposit made on it (max rule, see AntColony.update), so the field
+# encodes distance-to-source, not traffic. Sensors are normalised by this.
+PHEROMONE_PEAK = 3.0
+
+# Total turning allowed per sim step (radians). Synapse outputs into turn()
+# are summed over the brain pass and applied once, clamped to this.
+MAX_TURN_PER_STEP = 1.0
+
+# Tools (evaluate.py) set this False before building a colony so benchmark
+# runs do not write multi-MB death logs.
+DEATH_LOG_ENABLED = True
 
 # Leaderboard size
 MAX_LEADERBOARD_SIZE = 200  # Number of best ants to keep
@@ -124,7 +136,14 @@ class Ant:
             self.getTerrainFront, self.getTerrainLeft, 
             self.getTerrainRight, self.getTerrainBack,
             # Recurrence inputs (indices 23, 24) - remember last outputs
-            self.getLastMove, self.getLastTurn
+            self.getLastMove, self.getLastTurn,
+            # 25: constant 1 - lets a brain express "walk forward by default"
+            self.getBias,
+            # 26, 27: goal-scent compass. Reads FOOD pheromone while searching
+            # and NEST pheromone while carrying (the brain is additive and
+            # cannot do that switch itself - same reason foodDir/hiveDir are
+            # state-gated).
+            self.getTrailDir, self.getTrailStrength
         ]
 
        
@@ -155,6 +174,9 @@ class Ant:
         self._cached_food_pher_back = 0
         self._cached_hive_direction = 0
         self._cached_hive_distance = 0
+        self._cached_trail_dir = 0.0
+        self._cached_trail_strength = 0.0
+        self._turn_acc = 0.0  # summed turn output for this brain pass
         # Cached terrain density sensors (normalized 0-1)
         self._cached_terrain_front = 0
         self._cached_terrain_left = 0
@@ -217,40 +239,63 @@ class Ant:
         cos_dir = math.cos(self.direction)
         sin_dir = math.sin(self.direction)
         
-        # Precompute all 8 pheromone sensors using inline calculations
-        # All pheromone values normalized to 0-1 range by dividing by MAX_PHEROMONE
-        # Front (angle=0): dx=cos_dir, dy=sin_dir
-        self._cached_nest_pher_front = self._sense_line_fast(
-            self.colony.nestPheromoneGrid, cos_dir, sin_dir, steps=3) / MAX_PHEROMONE
-        self._cached_food_pher_front = self._sense_line_fast(
-            self.colony.foodPheromoneGrid, cos_dir, sin_dir, steps=3) / MAX_PHEROMONE
-        
-        # Left (angle=-pi/2): rotate by -90 degrees
-        # dx = cos_dir*0 - sin_dir*(-1) = sin_dir
-        # dy = cos_dir*(-1) + sin_dir*0 = -cos_dir
+        # Direction vectors: left = rotate -90 deg, right = +90 deg, back = 180
         dx_left, dy_left = sin_dir, -cos_dir
-        self._cached_nest_pher_left = self._sense_line_fast(
-            self.colony.nestPheromoneGrid, dx_left, dy_left, steps=3) / MAX_PHEROMONE
-        self._cached_food_pher_left = self._sense_line_fast(
-            self.colony.foodPheromoneGrid, dx_left, dy_left, steps=3) / MAX_PHEROMONE
-        
-        # Right (angle=pi/2): rotate by +90 degrees  
-        # dx = cos_dir*0 - sin_dir*1 = -sin_dir
-        # dy = cos_dir*1 + sin_dir*0 = cos_dir
         dx_right, dy_right = -sin_dir, cos_dir
-        self._cached_nest_pher_right = self._sense_line_fast(
-            self.colony.nestPheromoneGrid, dx_right, dy_right, steps=3) / MAX_PHEROMONE
-        self._cached_food_pher_right = self._sense_line_fast(
-            self.colony.foodPheromoneGrid, dx_right, dy_right, steps=3) / MAX_PHEROMONE
-        
-        # Back (angle=pi): rotate by 180 degrees
-        # dx = -cos_dir, dy = -sin_dir
         dx_back, dy_back = -cos_dir, -sin_dir
-        self._cached_nest_pher_back = self._sense_line_fast(
-            self.colony.nestPheromoneGrid, dx_back, dy_back, steps=2) / MAX_PHEROMONE
-        self._cached_food_pher_back = self._sense_line_fast(
-            self.colony.foodPheromoneGrid, dx_back, dy_back, steps=2) / MAX_PHEROMONE
-        
+
+        if self.colony.pheromoneBlind:
+            # Ablation switch (evaluate.py): the ant smells nothing. Used to
+            # measure how much a colony actually relies on pheromones.
+            self._cached_nest_pher_front = self._cached_nest_pher_left = 0.0
+            self._cached_nest_pher_right = self._cached_nest_pher_back = 0.0
+            self._cached_food_pher_front = self._cached_food_pher_left = 0.0
+            self._cached_food_pher_right = self._cached_food_pher_back = 0.0
+            self._cached_trail_dir = 0.0
+            self._cached_trail_strength = 0.0
+        else:
+            # 8 pheromone sensors, each the mean of a short line of cells,
+            # normalised to 0-1 by the peak deposit strength.
+            sense = self._sense_line_fast
+            ngrid = self.colony.nestPheromoneGrid
+            fgrid = self.colony.foodPheromoneGrid
+            inv = 1.0 / PHEROMONE_PEAK
+            self._cached_nest_pher_front = sense(ngrid, cos_dir, sin_dir, steps=3) * inv
+            self._cached_food_pher_front = sense(fgrid, cos_dir, sin_dir, steps=3) * inv
+            self._cached_nest_pher_left = sense(ngrid, dx_left, dy_left, steps=3) * inv
+            self._cached_food_pher_left = sense(fgrid, dx_left, dy_left, steps=3) * inv
+            self._cached_nest_pher_right = sense(ngrid, dx_right, dy_right, steps=3) * inv
+            self._cached_food_pher_right = sense(fgrid, dx_right, dy_right, steps=3) * inv
+            self._cached_nest_pher_back = sense(ngrid, dx_back, dy_back, steps=3) * inv
+            self._cached_food_pher_back = sense(fgrid, dx_back, dy_back, steps=3) * inv
+
+            # Goal-scent compass: which way is the scent this ant currently
+            # wants (food scent when searching, nest scent when carrying)
+            # strongest? Same format as foodDir/hiveDir: relative angle / pi,
+            # positive = to the right, 0 = dead ahead or no scent at all.
+            # Because the field falls off with distance from its source,
+            # "strongest" means "toward the source", so one synapse from this
+            # input to turn() is trail-following.
+            if self.carryingFood:
+                gf, gl = self._cached_nest_pher_front, self._cached_nest_pher_left
+                gr, gb = self._cached_nest_pher_right, self._cached_nest_pher_back
+            else:
+                gf, gl = self._cached_food_pher_front, self._cached_food_pher_left
+                gr, gb = self._cached_food_pher_right, self._cached_food_pher_back
+            strongest = gf
+            if gl > strongest:
+                strongest = gl
+            if gr > strongest:
+                strongest = gr
+            if gb > strongest:
+                strongest = gb
+            if strongest > 0.0:
+                self._cached_trail_dir = math.atan2(gr - gl, gf - gb) / math.pi
+                self._cached_trail_strength = strongest if strongest < 1.0 else 1.0
+            else:
+                self._cached_trail_dir = 0.0
+                self._cached_trail_strength = 0.0
+
         # Cache hive direction and distance (also computed multiple times)
         dx_hive = self.colony.hivePos[0] - self.x
         dy_hive = self.colony.hivePos[1] - self.y
@@ -360,9 +405,12 @@ class Ant:
         # in a single RunBrain pass; this caps total per-frame movement so ants
         # cannot accumulate enough velocity to skip over walls.
         self._move_budget = 1.0
+        self._turn_acc = 0.0
 
         if self.DebugBrain:
-            return self._RunBrainDebug()
+            self._RunBrainDebug()
+            self._apply_turn()
+            return
 
         # Hot path: no debug branches, no per-synapse len() checks (synapses are
         # normalized to 6 elements in add_ant), locals cached. This loop runs
@@ -398,6 +446,22 @@ class Ant:
         # Apply neuron decay to prevent indefinite accumulation
         for i in range(num_neurons):
             neurons[i] *= 0.9
+
+        self._apply_turn()
+
+    def _apply_turn(self):
+        """Apply this step's summed turn output once, clamped. Before this,
+        every synapse into turn() rotated the ant immediately and without
+        limit, so a big brain could spin several radians per step and the
+        order of synapses changed where each move() call pointed."""
+        t = self._turn_acc
+        if t > MAX_TURN_PER_STEP:
+            t = MAX_TURN_PER_STEP
+        elif t < -MAX_TURN_PER_STEP:
+            t = -MAX_TURN_PER_STEP
+        self.lastTurnAmount = t
+        if t != 0.0:
+            self.direction = (self.direction + t) % TWO_PI
 
     def _RunBrainDebug(self):
         """Verbose reference implementation of RunBrain, used when brain debug
@@ -624,6 +688,18 @@ class Ant:
         """getLastTurn() : returns the last turn amount (-1 to 1)"""
         return self.lastTurnAmount
 
+    def getBias(self):
+        """getBias() : constant 1 """
+        return 1.0
+
+    def getTrailDir(self):
+        """getTrailDir() : bearing of the strongest goal scent (-1..1, 0 = ahead/none) """
+        return self._cached_trail_dir
+
+    def getTrailStrength(self):
+        """getTrailStrength() : strength of the goal scent around the ant (0-1) """
+        return self._cached_trail_strength
+
     def foodDir(self):
         """foodDir() : returns the direction of the closest food """
         # return the relative direction of the closest food in a value between -1 and 1
@@ -687,7 +763,7 @@ class Ant:
         amount *= 0.5  # max ±0.4 cells per call
 
         if self.blockedFront:
-            self.turn((random.random() - 0.5) * 0.8)
+            self._bump_turn((random.random() - 0.5) * 0.8)
             return
 
         # Per-frame cumulative cap: spend from the budget set by RunBrain.
@@ -732,7 +808,7 @@ class Ant:
             if int(nx) != int(cx) or int(ny) != int(cy):
                 if terrain.GetVal(int(nx), int(ny)) == wall:
                     # Hit wall mid-step: stop here, turn, burn the rest of the budget
-                    self.turn((random.random() - 0.5) * 0.8)
+                    self._bump_turn((random.random() - 0.5) * 0.8)
                     self._move_budget = 0
                     break
 
@@ -748,18 +824,13 @@ class Ant:
         # of times per frame and the hypot was a measurable cost.
     
     def turn(self, direction):
-        """turn() : turn the ant in a direction """
-        # Store normalized amount for recurrence input (branch chain: cheaper
-        # than max(min()) builtins in this very hot method)
-        if direction > 1.0:
-            self.lastTurnAmount = 1.0
-        elif direction < -1.0:
-            self.lastTurnAmount = -1.0
-        else:
-            self.lastTurnAmount = direction
+        """turn() : brain output - add to this step's turn (applied once,
+        clamped, at the end of the brain pass; see _apply_turn) """
+        self._turn_acc += direction
 
-        # Normalize direction to [0, 2*pi) using modulo
-        self.direction = (self.direction + direction) % TWO_PI
+    def _bump_turn(self, amount):
+        """Immediate random deflection when walking into a wall or map edge."""
+        self.direction = (self.direction + amount) % TWO_PI
 
 
 class SpatialFoodIndex:
@@ -1050,6 +1121,27 @@ class AntColony:
         # the Pi are unchanged; 250 gets 400 / 1000. Food refills (+250
         # pickup, +150 deliver) deliberately do NOT scale - scaling those is
         # how you recreate the immortal-herd freeze seen on the Pi.
+        # Life lost entering a cell of maximum-density dirt (scales linearly
+        # with density). Was density/2 = up to 75 life per cell, out of a
+        # 200-400 budget: a few cells of heavy dirt killed an ant outright,
+        # which penned colonies into the dug-out area round the nest (clearing
+        # the dirt tripled a champion colony's range and doubled deliveries).
+        # Dirt should slow ants and shape paths, not execute explorers.
+        self.terrainMaxLifeCost = 8.0
+
+        # Evaluation switches (see evaluate.py). curriculumEnabled=False pins
+        # food at the full minimum distance with no helper drops near the
+        # nest; pheromoneBlind=True zeroes every ant's pheromone senses.
+        self.curriculumEnabled = True
+        self.pheromoneBlind = False
+        # Colony-level foraging counters (whole run)
+        self.statPickups = 0
+        self.statDeliveries = 0
+        self.statDeliverDistSum = 0.0
+        self.statDeliverDistMax = 0.0
+        self.statFarDeliveries = 0   # food picked up beyond farDeliveryDist tiles
+        self.farDeliveryDist = 25
+
         self.lifeScale = max(1.0, min(3.0, min(self.width, self.height) / 125.0))
         self.baseLife = 200 * self.lifeScale
         self.lifeCap = 500 * self.lifeScale
@@ -1160,6 +1252,8 @@ class AntColony:
         # Format per line: {step, antID, food_consumed, lifespan, fitness_final,
         #                   fitness_breakdown, brain_size, brain_hash, ...}
         try:
+            if not DEATH_LOG_ENABLED:
+                raise RuntimeError('disabled')
             death_log_dir = antz_paths.DEATHS
             os.makedirs(death_log_dir, exist_ok=True)
             self.deathLogPath = os.path.join(death_log_dir, f'{self.runID}.jsonl')
@@ -1167,7 +1261,8 @@ class AntColony:
             self._deathsSinceFlush = 0
             print(f"Death log: {self.deathLogPath}")
         except Exception as e:
-            print(f"Failed to open death log: {e}")
+            if DEATH_LOG_ENABLED:
+                print(f"Failed to open death log: {e}")
             self.deathLogFile = None
             self._deathsSinceFlush = 0
         
@@ -1469,6 +1564,8 @@ class AntColony:
         version (7 straight to 25 on graduation) collapsed a bootstrapped
         colony overnight: challenge must grow with proven competence, not
         ahead of it. World resets re-engage the curriculum from the start."""
+        if not self.curriculumEnabled:
+            return self.minFoodHiveDist
         if self.epochTopFood < self.bootstrapFoodTarget:
             return min(self.minFoodHiveDist, self.bootstrapFoodDist)
         walked = self.bootstrapFoodDist + (self.epochTopFood - self.bootstrapFoodTarget + 1) * 2
@@ -2487,6 +2584,12 @@ class AntColony:
                         ant.foodPickupPos = None  # Reset for next trip
                     # Event: [step, "deliver", pickup distance from nest in tiles]
                     ant.life_events.append([self.totalSteps, "deliver", int(pickup_distance)])
+                    self.statDeliveries += 1
+                    self.statDeliverDistSum += pickup_distance
+                    if pickup_distance > self.statDeliverDistMax:
+                        self.statDeliverDistMax = pickup_distance
+                    if pickup_distance >= self.farDeliveryDist:
+                        self.statFarDeliveries += 1
             ant.pDirection = float(ant.direction)
             ant.RunBrain()
 
@@ -2536,7 +2639,7 @@ class AntColony:
                 foodPher = self.foodPheromoneGrid.GetVal(int(ant.x), int(ant.y))
                 if foodPher and foodPher > 0:
                     # Strong trail = up to 80% reduction in life cost
-                    reduction = min(0.8, foodPher / MAX_PHEROMONE * 0.8)
+                    reduction = min(0.8, foodPher / PHEROMONE_PEAK * 0.8)
                     ant.life -= (1 - reduction)
                 else:
                     ant.life -= 1
@@ -2560,6 +2663,7 @@ class AntColony:
                             
                             ant.ClossestFood = [-1,-1]
                             ant.FoodConsumed += 1
+                            self.statPickups += 1
                             ant.life += 250  # Keep ant alive longer to return food
                             # Event: [step, "pickup", distance from nest in tiles]
                             ant.life_events.append([self.totalSteps, "pickup",
@@ -2619,8 +2723,8 @@ class AntColony:
                 if terrain_density > 0:
                     # Apply energy cost: base(1) + density/2
                     # Note: base cost of 1 is already applied via ant.life -= 1 elsewhere
-                    terrain_cost = int(terrain_density / 2)
-                    ant.life -= terrain_cost
+                    ant.life -= (terrain_density / self.maxTerrainDensity
+                                 * self.terrainMaxLifeCost)
                     
                     # Dig: reduce terrain density by 0.5
                     new_density = terrain_density - 0.5
@@ -2630,6 +2734,12 @@ class AntColony:
                         self.terrainGrid.SetVal(x_pos, y_pos, new_density)
                 
                 # === PHEROMONE DROPPING ===
+                # MAX RULE: a cell keeps the strongest deposit made on it
+                # instead of summing them. Summing made concentration track
+                # TRAFFIC, so the strongest food scent sat at the nest (where
+                # every return path converges) and "uphill" led foragers home.
+                # With the max rule the field is a clean distance-to-source
+                # map; evaporation (decayAll) still erases unused trails.
                 # Deposit strength falls with actual DISTANCE from the source
                 # (hive for nest pheromone, pickup site for food pheromone),
                 # scaled to the world via pheromoneDepositRange. This forms a
@@ -2648,24 +2758,24 @@ class AntColony:
                                           y_pos - ant.foodPickupPos[1])
                     else:
                         dist = 0
-                    amount = 1.0 - dist / rng
+                    amount = PHEROMONE_PEAK * (1.0 - dist / rng)
                     if amount > 0:
                         getCurrentPher = self.foodPheromoneGrid.GetVal(x_pos, y_pos)
                         if getCurrentPher in (0, False, None):
                             getCurrentPher = 0
-                        self.foodPheromoneGrid.SetVal(
-                            x_pos, y_pos, min(MAX_PHEROMONE, getCurrentPher + amount))
+                        if amount > getCurrentPher:
+                            self.foodPheromoneGrid.SetVal(x_pos, y_pos, amount)
                 else:
                     # Forager drops nest pheromone, strongest at the hive
                     # (gradient guides carriers home).
                     dist = math.hypot(x_pos - self.hivePos[0], y_pos - self.hivePos[1])
-                    amount = 1.0 - dist / rng
+                    amount = PHEROMONE_PEAK * (1.0 - dist / rng)
                     if amount > 0:
                         getCurrentPher = self.nestPheromoneGrid.GetVal(x_pos, y_pos)
                         if getCurrentPher in (0, False, None):
                             getCurrentPher = 0
-                        self.nestPheromoneGrid.SetVal(
-                            x_pos, y_pos, min(MAX_PHEROMONE, getCurrentPher + amount))
+                        if amount > getCurrentPher:
+                            self.nestPheromoneGrid.SetVal(x_pos, y_pos, amount)
                 
                 # Update previous cell position
                 ant.prevCellX = x_pos
@@ -2950,13 +3060,14 @@ class AntColony:
         # reached the 13-food graduation mark, so the drops never stopped. If
         # the colony collapses, the thermostat walks epochTopFood back below
         # the target and the guarantee re-engages for the re-bootstrap only.
-        if self.totalSteps % 200 == 0 and self.epochTopFood < self.bootstrapFoodTarget:
+        if (self.curriculumEnabled and self.totalSteps % 200 == 0
+                and self.epochTopFood < self.bootstrapFoodTarget):
             self._ensureNearFood()
 
         # Curriculum thermostat: if nobody has delivered for 3000+ steps, step
         # the ladder back down (one rung per 1500 steps of continued silence),
         # so a collapsed economy always gets a reachable on-ramp back.
-        if (self.epochTopFood > 0 and self.totalSteps % 500 == 0
+        if (self.curriculumEnabled and self.epochTopFood > 0 and self.totalSteps % 500 == 0
                 and self.totalSteps - self.lastDeliveryStep > 3000
                 and self.totalSteps - self._lastCurriculumDecay > 1500):
             self.epochTopFood -= 1
@@ -3526,7 +3637,8 @@ class AntColony:
                     "oscillate", "random", "nestPherF", "foodPherF", "closeFood",
                     "nestPherL", "nestPherR", "nestPherB", "foodPherL", "foodPherR", 
                     "foodPherB", "hiveDir", "hiveDist", "carrying",
-                    "terrainF", "terrainL", "terrainR", "terrainB"
+                    "terrainF", "terrainL", "terrainR", "terrainB",
+                    "lastMove", "lastTurn", "bias", "trailDir", "trailStr"
                 ]
                 
                 # Helper function: value to red-green color (val from -1 to 1)

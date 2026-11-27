@@ -5,11 +5,11 @@ A genetic algorithm-based ant colony simulation where ants evolve neural network
 ## How It Works
 
 Each ant has a simple neural network brain with:
-- **Inputs**: 25 sensors for direction, food location, pheromone trails (nest/food, 4 directions each), terrain density, hive direction/distance, carrying food state, last move/turn. Goal sensors are state-gated: `foodDir` reads 0 while carrying, `getHiveDirection` reads 0 while *not* carrying, so "steer toward current goal" is expressible additively.
+- **Inputs**: 28 sensors for direction, food location, pheromones (nest/food, 4 directions each), terrain density, hive direction/distance, carrying food state, last move/turn, a constant bias, and a **goal-scent compass** (`trailDir`, `trailStr`). Goal sensors are state-gated because the brain can only add signals: `foodDir` reads 0 while carrying, `getHiveDirection` reads 0 while *not* carrying, and the scent compass points up the *food* scent while searching and up the *nest* scent while carrying.
 - **Hidden Neurons**: 6 internal neurons that store and process information
 - **Outputs**: Movement (forward/backward) and turning
 
-Pheromones encode distance gradients: deposit strength falls linearly over 150 steps since leaving the hive (nest pheromone) or picking up food (food pheromone), so each grid points back toward its source. Foragers walking on a food-pheromone trail burn up to 80% less life — trails pay in survival, not fitness.
+Pheromones are a distance map, not a traffic counter: a cell keeps the **strongest** deposit made on it, and deposit strength falls with distance from the source (the nest for nest scent, the pickup site for food scent). Following a scent uphill therefore leads to its source. Scent evaporates, so trails to exhausted food fade. Foragers walking on food scent burn up to 80% less life. Turning is summed over the brain pass and capped at 1 radian per step. Dirt costs up to 8 life per cell (it slows ants; it no longer kills them in a few cells).
 
 Ants that successfully find food and return it to the hive gain fitness points. When ants die, the best performers are added to a leaderboard (top 200). New ants are spawned using mutations and crossovers of the best-performing brains.
 
@@ -96,6 +96,24 @@ so expect a slower step rate and plan the capture interval accordingly.
 If the requested `--size` doesn't fit on your monitor, the window automatically opens
 scaled down to fit - the simulation still renders (and captures) at the full requested
 resolution, and mouse clicks are mapped back to the right world cell.
+
+## Colony benchmark (the finish-line test)
+
+```bash
+python evaluate.py dataSave/best/<file>.json     # top brain in a save file
+python evaluate.py handwired                     # hand-written trail follower (reference)
+python evaluate.py random                        # a random brain (floor)
+```
+
+Runs one brain as a colony of clones, with no evolution, on seeded random worlds where
+food is never closer than 25 tiles (ants see food from 10) and nothing is dropped near
+the nest. Each world is run twice: normally, and with every ant's pheromone senses off.
+It reports food delivered per 1,000 steps and the **lift** (with / without pheromones).
+A lift above 1 means the ants forage better because they can smell each other's trails.
+Same brain + same code = same score, so it is the yardstick for every future change.
+
+Reference scores (4 worlds, 3,000 steps, 200 ants): random brain 0, hand-written
+forager without trail-following 231, with trail-following 409 (lift 1.77).
 
 ## Parallel Training
 

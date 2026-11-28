@@ -13,7 +13,9 @@ deliveries are the brain's fitness. Brains that make good colonies breed.
 Each generation:
   1. every brain (survivors included) runs on the same fresh set of worlds,
   2. scores are normalised per world, so one easy world cannot dominate,
-  3. the top brains survive unchanged, the rest are replaced by their
+  3. the brains live on separate islands (so several different strategies
+     can develop side by side); on each island the top brains survive
+     unchanged and the rest are replaced by their
      children: mostly small weight changes, sometimes a synapse added,
      removed, rewired, or a cross of two parents.
 Every few generations the current best brain takes the fixed benchmark
@@ -210,10 +212,12 @@ def main_cli():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--resume', metavar='RUN_ID', help='continue a previous run')
     ap.add_argument('--gens', type=int, default=150, help='generations to run in this session')
-    ap.add_argument('--pop', type=int, default=48)
-    ap.add_argument('--elite', type=int, default=8, help='brains that survive unchanged')
-    ap.add_argument('--worlds', type=int, default=3, help='worlds per brain per generation')
-    ap.add_argument('--steps', type=int, default=2500)
+    ap.add_argument('--pop', type=int, default=56, help='brains in total, split evenly over the islands')
+    ap.add_argument('--islands', type=int, default=4,
+                    help='separate populations that only swap their best brain now and then')
+    ap.add_argument('--elite', type=int, default=3, help='brains per island that survive unchanged')
+    ap.add_argument('--worlds', type=int, default=4, help='worlds per brain per generation')
+    ap.add_argument('--steps', type=int, default=2000)
     ap.add_argument('--ants', type=int, default=150)
     ap.add_argument('--size', type=int, default=1000, help='world size in pixels (8 px per tile)')
     ap.add_argument('--max-synapses', type=int, default=40)
@@ -235,7 +239,9 @@ def main_cli():
         print(f'Resuming {run_id} at generation {gen0}')
     else:
         run_id = 'c' + uuid.uuid4().hex[:7]
-        cfg = {'pop': a.pop, 'elite': a.elite, 'worlds': a.worlds, 'steps': a.steps, 'ants': a.ants,
+        a.pop -= a.pop % a.islands
+        cfg = {'islands': a.islands, 'seed_step': max(1, a.worlds // 2), 'migrate_every': 10,
+               'pop': a.pop, 'elite': a.elite, 'worlds': a.worlds, 'steps': a.steps, 'ants': a.ants,
                'size': a.size, 'max_synapses': a.max_synapses, 'home_sense': a.home_sense,
                'bench_worlds': 4, 'bench_steps': 3000, 'bench_ants': 200}
         gen0, hall = 0, []
@@ -259,6 +265,9 @@ def main_cli():
             f.write('gen,seconds,best_deliv,best_pick,best_worst,best_dist,best_size,median_deliv,'
                     'bench_deliv,bench_blind,bench_lift,bench_dist,kinds\n')
     print('Home sense: ' + ('on' if cfg.get('home_sense', True) else 'OFF (nest scent is the only way home)'))
+    n_isl = cfg.get('islands', 1)
+    isl_size = cfg['pop'] // n_isl
+    print(f'{n_isl} islands of {isl_size} brains.')
     print(f'{jobs} worker processes. {cfg["ants"]} ants x {cfg["steps"]} steps x {cfg["worlds"]} worlds per brain.')
     print(f'Files: {os.path.join(OUT_DIR, run_id)}.*\n')
 
@@ -267,15 +276,21 @@ def main_cli():
         for gen in range(gen0, gen0 + a.gens):
             t0 = time.time()
             # Fresh worlds every generation, the same ones for every brain.
-            seeds = [50000 + gen * 10 + w for w in range(cfg['worlds'])]
+            # With seed_step < worlds, part of last generation's worlds come back,
+            # so a brain that only got lucky once is caught the next time.
+            seeds = [50000 + gen * cfg.get('seed_step', 10) + w for w in range(cfg['worlds'])]
             res = score_population(pool, pop, seeds, cfg)
             order = sorted(range(len(pop)), key=lambda i: -res[i]['fitness'])
             best = order[0]
             median = sorted(r['deliv'] for r in res)[len(res) // 2]
             # Which kind of change produced this generation's survivors?
             won = {}
-            for i in order[:cfg['elite']]:
-                won[kinds[i]] = won.get(kinds[i], 0) + 1
+            isl_order = []   # per island: its brains' indices, best first
+            for k in range(n_isl):
+                idx = sorted(range(k * isl_size, (k + 1) * isl_size), key=lambda i: -res[i]['fitness'])
+                isl_order.append(idx)
+                for i in idx[:cfg['elite']]:
+                    won[kinds[i]] = won.get(kinds[i], 0) + 1
 
             bench = None
             if (gen + 1) % a.bench_every == 0 or gen == gen0 + a.gens - 1:
@@ -299,25 +314,38 @@ def main_cli():
                         + (f'{bench["deliv"]:.2f},{bench["blind"]:.2f},{bl},{bench["dist"]:.1f}' if bench else ',,,')
                         + ',' + ' '.join(f'{k}:{v}' for k, v in sorted(won.items())) + '\n')
 
-            # Next generation: elites unchanged, children of the top third.
-            elites = [pop[i] for i in order[:cfg['elite']]]
-            parents = [pop[i] for i in order[:max(cfg['elite'], cfg['pop'] // 3)]]
-            new_pop, new_kinds = list(elites), ['elite'] * len(elites)
-            while len(new_pop) < cfg['pop']:
-                r = rng.random()
-                if r < 0.04:
-                    child, kind = random_brain(rng, 6, min(20, cfg['max_synapses'])), 'random'
-                elif r < 0.24:
-                    child, kind = crossover(rng.choice(parents), rng.choice(parents), rng, cfg['max_synapses']), 'cross'
-                else:
-                    # Rank-biased parent choice: the better half is picked twice as often.
-                    p = parents[min(rng.randrange(len(parents)), rng.randrange(len(parents)))]
-                    child, kind = mutate(p, rng, cfg['max_synapses'])
-                    if rng.random() < 0.3:
-                        child, k2 = mutate(child, rng, cfg['max_synapses'])
-                        kind = kind + '+' + k2
-                new_pop.append(child)
-                new_kinds.append(kind)
+            # Next generation, island by island: elites unchanged, the rest are
+            # children of that island's top third.
+            new_pop, new_kinds = [], []
+            for k in range(n_isl):
+                idx = isl_order[k]
+                elites = [pop[i] for i in idx[:cfg['elite']]]
+                parents = [pop[i] for i in idx[:max(cfg['elite'], isl_size // 3)]]
+                isl_pop, isl_kinds = list(elites), ['elite'] * len(elites)
+                while len(isl_pop) < isl_size:
+                    r = rng.random()
+                    if r < 0.04:
+                        child, kind = random_brain(rng, 6, min(20, cfg['max_synapses'])), 'random'
+                    elif r < 0.24:
+                        child, kind = crossover(rng.choice(parents), rng.choice(parents), rng, cfg['max_synapses']), 'cross'
+                    else:
+                        # Rank-biased parent choice: the better half is picked twice as often.
+                        p = parents[min(rng.randrange(len(parents)), rng.randrange(len(parents)))]
+                        child, kind = mutate(p, rng, cfg['max_synapses'])
+                        if rng.random() < 0.3:
+                            child, k2 = mutate(child, rng, cfg['max_synapses'])
+                            kind = kind + '+' + k2
+                    isl_pop.append(child)
+                    isl_kinds.append(kind)
+                new_pop += isl_pop
+                new_kinds += isl_kinds
+            # Migration: now and then each island's best brain is copied into
+            # the next island, replacing its last child.
+            if n_isl > 1 and (gen + 1) % cfg.get('migrate_every', 10) == 0:
+                for k in range(n_isl):
+                    dst = ((k + 1) % n_isl) * isl_size + isl_size - 1
+                    new_pop[dst] = [list(x) for x in pop[isl_order[k][0]]]
+                    new_kinds[dst] = 'migrant'
             pop, kinds = new_pop, new_kinds
             save_all(run_id, cfg, gen + 1, pop, hall, rng)
 

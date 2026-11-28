@@ -302,3 +302,20 @@ The second element of ant IDs indicates creation method:
 - Press `C` to cull leaderboard if evolution stagnates
 - Adjust target FPS with `+`/`-` to balance speed vs ant count
 - Right-click to add food and guide ants during debugging
+
+## Colony trainer
+
+`train.py` breeds brains by how well a whole colony of clones forages, instead
+of by one ant's food count. Each candidate brain runs as a clone colony on a
+few random worlds (new worlds every generation, the same ones for every
+brain); the best survive and the rest are replaced by their children, mostly
+small weight changes. Every 5 generations the best brain takes the fixed
+benchmark above.
+
+    python train.py                     # new run
+    python train.py --resume <run_id>   # continue one
+
+Output goes to `dataSave/colony/`: `<run_id>.log.csv` (one line per
+generation), `<run_id>.state.json` (for `--resume`) and
+`<run_id>.champion.json`, which `evaluate.py` and
+`main.py --single-brain` can load.

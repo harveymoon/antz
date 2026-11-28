@@ -5,7 +5,9 @@ Runs ONE brain as a whole colony of clones (no evolution) on a fixed set of
 random worlds, twice per world: once normally and once with every ant's
 pheromone senses switched off. Food never spawns closer than the full
 minimum distance (25 tiles; ants see food from 10), and there are no helper
-drops near the nest, so every delivery needs real searching.
+drops near the nest, so every delivery needs real searching. By default the
+ants also get NO built-in sense of where the nest is (--home-sense restores
+it): the only way home is the nest scent laid by ants walking out.
 
   python evaluate.py dataSave/best/7c7f8925_20260921-190419.json
   python evaluate.py handwired                 # reference trail-follower brain
@@ -75,7 +77,8 @@ def load_brain(spec, rank):
 
 def run_colony(job):
     """One colony, one world. Runs in a worker process."""
-    brain, seed, blind, steps, n_ants, size = job
+    brain, seed, blind, steps, n_ants, size = job[:6]
+    home_sense = job[6] if len(job) > 6 else False
     os.environ.setdefault('SDL_VIDEODRIVER', 'dummy')
     os.environ.setdefault('PYGAME_HIDE_SUPPORT_PROMPT', '1')
     sys.path.insert(0, ROOT)
@@ -87,6 +90,7 @@ def run_colony(job):
         colony = main.AntColony([size, size], n_ants, 8)
         colony.curriculumEnabled = False
         colony.pheromoneBlind = blind
+        colony.homeSenseEnabled = home_sense
         colony.farDeliveryDist = 50
         # No world resets mid-benchmark: every colony gets the same exam.
         colony.initialDirt = 0
@@ -117,10 +121,10 @@ def run_colony(job):
     }
 
 
-def evaluate(brain, worlds=4, steps=4000, ants=200, size=1000, jobs=None, first_seed=1000):
+def evaluate(brain, worlds=4, steps=4000, ants=200, size=1000, jobs=None, first_seed=1000, home_sense=False):
     """Returns (rows, summary). Importable by a trainer."""
     seeds = [first_seed + i for i in range(worlds)]
-    work = [(brain, s, blind, steps, ants, size) for s in seeds for blind in (False, True)]
+    work = [(brain, s, blind, steps, ants, size, home_sense) for s in seeds for blind in (False, True)]
     with mp.Pool(jobs or max(1, min(len(work), (os.cpu_count() or 2) - 1))) as pool:
         rows = pool.map(run_colony, work)
     normal = [r for r in rows if not r['blind']]
@@ -149,18 +153,20 @@ def main_cli():
     ap.add_argument('--ants', type=int, default=200)
     ap.add_argument('--size', type=int, default=1000, help='world size in pixels (8 px per tile)')
     ap.add_argument('--jobs', type=int, default=None)
+    ap.add_argument('--home-sense', action='store_true',
+                    help='give ants the built-in direction/distance to the nest (off by default)')
     ap.add_argument('--json', action='store_true', help='print the summary as JSON')
     a = ap.parse_args()
 
     if a.brain == 'random':
         random.seed(12345)
     brain = load_brain(a.brain, a.rank)
-    rows, s = evaluate(brain, a.worlds, a.steps, a.ants, a.size, a.jobs)
+    rows, s = evaluate(brain, a.worlds, a.steps, a.ants, a.size, a.jobs, home_sense=a.home_sense)
     if a.json:
         print(json.dumps({'summary': s, 'rows': rows}))
         return
     print(f'\nBrain: {a.brain}  ({a.ants} clones, {a.steps} steps, {a.worlds} worlds, '
-          f'{a.size // 8}x{a.size // 8} tiles)\n')
+          f'{a.size // 8}x{a.size // 8} tiles, home sense {"on" if a.home_sense else "OFF"})\n')
     print(f'{"world":>6} {"pheromones":>11} {"deliv/1k":>9} {"pick/1k":>8} {"far%":>6} {"avg dist":>9} {"max":>5}')
     for r in sorted(rows, key=lambda r: (r['seed'], r['blind'])):
         print(f'{r["seed"]:>6} {"off" if r["blind"] else "on":>11} {r["deliv_per_1k"]:>9.1f} '

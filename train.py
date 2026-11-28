@@ -147,7 +147,7 @@ def score_population(pool, pop, seeds, cfg):
     work, index = [], []
     for i, brain in enumerate(pop):
         for s in seeds:
-            work.append((brain, s, False, cfg['steps'], cfg['ants'], cfg['size']))
+            work.append((brain, s, False, cfg['steps'], cfg['ants'], cfg['size'], cfg.get('home_sense', True)))
             index.append(i)
     rows = pool.map(evaluate.run_colony, work, chunksize=1)
     per = [[] for _ in pop]
@@ -175,7 +175,7 @@ def score_population(pool, pop, seeds, cfg):
 def benchmark(pool, brain, cfg):
     """The fixed finish-line test: same worlds every time, pheromones on/off."""
     seeds = [1000 + i for i in range(cfg['bench_worlds'])]
-    work = [(brain, s, blind, cfg['bench_steps'], cfg['bench_ants'], cfg['size'])
+    work = [(brain, s, blind, cfg['bench_steps'], cfg['bench_ants'], cfg['size'], cfg.get('home_sense', True))
             for s in seeds for blind in (False, True)]
     rows = pool.map(evaluate.run_colony, work, chunksize=1)
     on = [r['deliv_per_1k'] for r in rows if not r['blind']]
@@ -219,6 +219,8 @@ def main_cli():
     ap.add_argument('--max-synapses', type=int, default=40)
     ap.add_argument('--seeds-from-best', type=int, default=6,
                     help='old champions (trimmed) mixed into a new run; 0 = start from random only')
+    ap.add_argument('--home-sense', action='store_true',
+                    help='give ants the built-in direction/distance to the nest (off by default)')
     ap.add_argument('--bench-every', type=int, default=5)
     ap.add_argument('--jobs', type=int, default=None)
     a = ap.parse_args()
@@ -234,7 +236,7 @@ def main_cli():
     else:
         run_id = 'c' + uuid.uuid4().hex[:7]
         cfg = {'pop': a.pop, 'elite': a.elite, 'worlds': a.worlds, 'steps': a.steps, 'ants': a.ants,
-               'size': a.size, 'max_synapses': a.max_synapses,
+               'size': a.size, 'max_synapses': a.max_synapses, 'home_sense': a.home_sense,
                'bench_worlds': 4, 'bench_steps': 3000, 'bench_ants': 200}
         gen0, hall = 0, []
         pop = seed_brains(a.seeds_from_best, cfg['max_synapses'], rng)
@@ -256,6 +258,7 @@ def main_cli():
         with open(log_path, 'w') as f:
             f.write('gen,seconds,best_deliv,best_pick,best_worst,best_dist,best_size,median_deliv,'
                     'bench_deliv,bench_blind,bench_lift,bench_dist,kinds\n')
+    print('Home sense: ' + ('on' if cfg.get('home_sense', True) else 'OFF (nest scent is the only way home)'))
     print(f'{jobs} worker processes. {cfg["ants"]} ants x {cfg["steps"]} steps x {cfg["worlds"]} worlds per brain.')
     print(f'Files: {os.path.join(OUT_DIR, run_id)}.*\n')
 

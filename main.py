@@ -652,10 +652,14 @@ class Ant:
         # brain that wired it toward home even when it should explore
         # outbound. Mirrors foodDir, which is already 0 while carrying.
         # With both gates, "steer toward goal" is expressible in 2 synapses.
+        if not self.colony.homeSenseEnabled:
+            return 0
         return self._cached_hive_direction if self.carryingFood else 0
 
     def getHiveDistance(self):
         """getHiveDistance() : returns the normalized inverse distance to the hive """
+        if not self.colony.homeSenseEnabled:
+            return 0
         return self._cached_hive_distance
 
 
@@ -1134,6 +1138,10 @@ class AntColony:
         # nest; pheromoneBlind=True zeroes every ant's pheromone senses.
         self.curriculumEnabled = True
         self.pheromoneBlind = False
+        # homeSenseEnabled=False removes the built-in compass and distance
+        # to the nest (inputs hiveDir, hiveDist read 0). The only way home is
+        # then the nest scent other ants laid on their way out.
+        self.homeSenseEnabled = True
         # Colony-level foraging counters (whole run)
         self.statPickups = 0
         self.statDeliveries = 0

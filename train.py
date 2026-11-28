@@ -322,4 +322,13 @@ def main_cli():
 
 
 if __name__ == '__main__':
-    main_cli()
+    try:
+        main_cli()
+    except KeyboardInterrupt:
+        print('Stopped. Continue with: python train.py --resume <run_id>')
+    except Exception:
+        import traceback
+        os.makedirs(OUT_DIR, exist_ok=True)
+        with open(os.path.join(OUT_DIR, 'trainer_crash.txt'), 'a') as f:
+            f.write(time.strftime('%Y-%m-%d %H:%M:%S') + chr(10) + traceback.format_exc() + chr(10))
+        raise

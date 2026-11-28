@@ -268,6 +268,13 @@ class Ant:
             self._cached_food_pher_right = sense(fgrid, dx_right, dy_right, steps=3) * inv
             self._cached_nest_pher_back = sense(ngrid, dx_back, dy_back, steps=3) * inv
             self._cached_food_pher_back = sense(fgrid, dx_back, dy_back, steps=3) * inv
+            # Partial ablations (evaluate.py): smell only one of the two scents.
+            if self.colony.blindNestScent:
+                self._cached_nest_pher_front = self._cached_nest_pher_left = 0.0
+                self._cached_nest_pher_right = self._cached_nest_pher_back = 0.0
+            if self.colony.blindFoodScent:
+                self._cached_food_pher_front = self._cached_food_pher_left = 0.0
+                self._cached_food_pher_right = self._cached_food_pher_back = 0.0
 
             # Goal-scent compass: which way is the scent this ant currently
             # wants (food scent when searching, nest scent when carrying)
@@ -1138,6 +1145,8 @@ class AntColony:
         # nest; pheromoneBlind=True zeroes every ant's pheromone senses.
         self.curriculumEnabled = True
         self.pheromoneBlind = False
+        self.blindNestScent = False   # ants cannot smell the nest scent
+        self.blindFoodScent = False   # ants cannot smell the food scent
         # homeSenseEnabled=False removes the built-in compass and distance
         # to the nest (inputs hiveDir, hiveDist read 0). The only way home is
         # then the nest scent other ants laid on their way out.
@@ -4707,6 +4716,10 @@ class Game:
         parser.add_argument('--headless', action='store_true', help='Headless mode: no rendering, runs as fast as possible')
         parser.add_argument('--fullscreen', action='store_true', help='Run fullscreen on the chosen monitor (auto-detect resolution)')
         parser.add_argument('--monitor', type=int, default=0, help='Monitor index for --fullscreen (0=primary, 1=second, ...)')
+        parser.add_argument('--no-home-sense', action='store_true',
+                            help='Ants get no built-in direction/distance to the nest (as in train.py)')
+        parser.add_argument('--full-distance', action='store_true',
+                            help='No curriculum: food at full distance from the start, no drops near the nest')
         parser.add_argument('--single-brain', type=str, default=None, metavar='FILE',
                             help='Monoculture test: seed ALL ants with one brain from this best-ants JSON file and disable evolution')
         parser.add_argument('--brain-rank', type=int, default=0,
@@ -4930,6 +4943,12 @@ class Game:
         self.antColony.pathMode = self.drawPaths
         
         # Seed the colony: single-brain monoculture test, mixed best-ants load, or fresh.
+        if args.no_home_sense:
+            self.antColony.homeSenseEnabled = False
+            print('[SIM] Home sense OFF: nest scent is the only way home')
+        if args.full_distance:
+            self.antColony.curriculumEnabled = False
+            print('[SIM] Curriculum OFF: food at full distance')
         if args.single_brain:
             self.antColony.LoadSingleBrain(self.maxAnts, args.single_brain, args.brain_rank)
         elif args.load:

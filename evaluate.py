@@ -18,6 +18,9 @@ What the numbers mean:
   deliv/1k   food delivered to the nest per 1,000 steps (whole colony)
   far%       share of deliveries picked up 50+ tiles from the nest
   avg dist   mean pickup distance of delivered food, in tiles
+  no food sc. / no nest sc.   ants cannot smell that one scent. A drop
+             without food scent means ants recruit each other to food;
+             a drop without nest scent means they follow trails home.
   lift       deliveries with pheromones / deliveries without. Above 1 means
              the colony forages better because its ants can smell each
              other's trails - that is the "collaborative hive" measure.
@@ -89,7 +92,9 @@ def run_colony(job):
         random.seed(seed)
         colony = main.AntColony([size, size], n_ants, 8)
         colony.curriculumEnabled = False
-        colony.pheromoneBlind = blind
+        colony.pheromoneBlind = blind is True
+        colony.blindFoodScent = blind == 'food'
+        colony.blindNestScent = blind == 'nest'
         colony.homeSenseEnabled = home_sense
         colony.farDeliveryDist = 50
         # No world resets mid-benchmark: every colony gets the same exam.
@@ -124,11 +129,13 @@ def run_colony(job):
 def evaluate(brain, worlds=4, steps=4000, ants=200, size=1000, jobs=None, first_seed=1000, home_sense=False):
     """Returns (rows, summary). Importable by a trainer."""
     seeds = [first_seed + i for i in range(worlds)]
-    work = [(brain, s, blind, steps, ants, size, home_sense) for s in seeds for blind in (False, True)]
+    work = [(brain, s, blind, steps, ants, size, home_sense) for s in seeds for blind in (False, True, 'food', 'nest')]
     with mp.Pool(jobs or max(1, min(len(work), (os.cpu_count() or 2) - 1))) as pool:
         rows = pool.map(run_colony, work)
-    normal = [r for r in rows if not r['blind']]
-    blinded = [r for r in rows if r['blind']]
+    normal = [r for r in rows if r['blind'] is False]
+    blinded = [r for r in rows if r['blind'] is True]
+    no_food = [r for r in rows if r['blind'] == 'food']
+    no_nest = [r for r in rows if r['blind'] == 'nest']
 
     def mean(rs, k):
         return sum(r[k] for r in rs) / len(rs)
@@ -136,6 +143,8 @@ def evaluate(brain, worlds=4, steps=4000, ants=200, size=1000, jobs=None, first_
     n, b = mean(normal, 'deliv_per_1k'), mean(blinded, 'deliv_per_1k')
     summary = {
         'deliv_per_1k': n, 'deliv_per_1k_blind': b,
+        'deliv_per_1k_no_food_scent': mean(no_food, 'deliv_per_1k'),
+        'deliv_per_1k_no_nest_scent': mean(no_nest, 'deliv_per_1k'),
         'lift': (n / b) if b > 0 else (float('inf') if n > 0 else 1.0),
         'far_pct': mean(normal, 'far_pct'), 'avg_dist': mean(normal, 'avg_dist'),
         'max_dist': max(r['max_dist'] for r in normal),
@@ -168,12 +177,15 @@ def main_cli():
     print(f'\nBrain: {a.brain}  ({a.ants} clones, {a.steps} steps, {a.worlds} worlds, '
           f'{a.size // 8}x{a.size // 8} tiles, home sense {"on" if a.home_sense else "OFF"})\n')
     print(f'{"world":>6} {"pheromones":>11} {"deliv/1k":>9} {"pick/1k":>8} {"far%":>6} {"avg dist":>9} {"max":>5}')
-    for r in sorted(rows, key=lambda r: (r['seed'], r['blind'])):
-        print(f'{r["seed"]:>6} {"off" if r["blind"] else "on":>11} {r["deliv_per_1k"]:>9.1f} '
+    label = {False: 'on', True: 'off', 'food': 'no food sc.', 'nest': 'no nest sc.'}
+    for r in sorted(rows, key=lambda r: (r['seed'], str(r['blind']))):
+        print(f'{r["seed"]:>6} {label[r["blind"]]:>11} {r["deliv_per_1k"]:>9.1f} '
               f'{r["pickups_per_1k"]:>8.1f} {r["far_pct"]:>6.0f} {r["avg_dist"]:>9.1f} {r["max_dist"]:>5.0f}')
     lift = 'inf' if s['lift'] == float('inf') else f'{s["lift"]:.2f}'
     print(f'\nDeliveries per 1k steps: {s["deliv_per_1k"]:.1f} with pheromones, '
           f'{s["deliv_per_1k_blind"]:.1f} without  ->  lift x{lift}')
+    print(f'Recruitment check: {s["deliv_per_1k_no_food_scent"]:.1f} when ants cannot smell FOOD scent, '
+          f'{s["deliv_per_1k_no_nest_scent"]:.1f} when they cannot smell NEST scent.')
     print(f'Worst world: {s["worst_world"]:.1f}/1k.  Far deliveries (50+ tiles): {s["far_pct"]:.0f}%.  '
           f'Average distance {s["avg_dist"]:.1f} tiles, farthest {s["max_dist"]:.0f}.')
 

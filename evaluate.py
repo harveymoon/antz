@@ -45,7 +45,7 @@ OUT_MOVE, OUT_TURN = 0, 1
 
 
 def _syn(src_input, dst_output, force):
-    return [True, src_input, dst_output, force, True, math.tanh(force)]
+    return [True, src_input, dst_output, force, True, float(force)]
 
 
 def handwired_brain(trail=True):
@@ -75,7 +75,7 @@ def load_brain(spec, rank):
     ants = [a for a in ants if isinstance(a, dict) and a.get('brain')]
     ants.sort(key=lambda a: a.get('fitness', 0), reverse=True)
     syns = ants[max(0, min(rank, len(ants) - 1))]['brain']
-    return [[s[0], s[1], s[2], s[3], s[4], math.tanh(s[3])] for s in syns]
+    return [[s[0], s[1], s[2], s[3], s[4], max(-4.0, min(4.0, float(s[3])))] for s in syns]
 
 
 def run_colony(job):

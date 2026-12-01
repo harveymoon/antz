@@ -42,6 +42,19 @@ PHEROMONE_PEAK = 3.0
 # are summed over the brain pass and applied once, clamped to this.
 MAX_TURN_PER_STEP = 1.0
 
+# A synapse's effective weight is its force value, limited to this range.
+# (It used to be tanh(force), which capped every synapse below 1 and made
+# brains stack several copies of one synapse to get a strong response.)
+MAX_SYNAPSE_WEIGHT = 4.0
+
+
+def synapse_weight(frc):
+    if frc > MAX_SYNAPSE_WEIGHT:
+        return MAX_SYNAPSE_WEIGHT
+    if frc < -MAX_SYNAPSE_WEIGHT:
+        return -MAX_SYNAPSE_WEIGHT
+    return float(frc)
+
 # Tools (evaluate.py) set this False before building a colony so benchmark
 # runs do not write multi-MB death logs.
 DEATH_LOG_ENABLED = True
@@ -112,7 +125,6 @@ class Ant:
         self.navigationFitness = 0  # Store calculated navigation fitness
         
         self.FarthestTraveled = 0 # the farthest the ant has traveled from the hive give a fitness bonus when dead
-        self._move_budget = 1.0  # per-frame movement budget, reset each RunBrain
         self.epochFoodBase = 0   # FoodConsumed snapshot at the last world reset (epoch curriculum)
         
         # Track previous cell position to only drop pheromones when moving to new cell
@@ -221,7 +233,7 @@ class Ant:
             else:
                 selectorDst = random.randint(0, len(self.neurons) - 1)
             frc = random.uniform(-1, 1)
-            tanh_frc = math.tanh(frc)  # Pre-cache tanh for performance
+            tanh_frc = synapse_weight(frc)  # cached effective weight
             self.brain.append((src, selectorSrc, selectorDst, frc, dest, tanh_frc))
         self.SetColor()
            
@@ -407,60 +419,61 @@ class Ant:
         return isClose
 
     def RunBrain(self):
-        """RunBrain() : run the brain of the ant"""
-        # Reset the per-frame movement budget. Many synapses can call self.move()
-        # in a single RunBrain pass; this caps total per-frame movement so ants
-        # cannot accumulate enough velocity to skip over walls.
-        self._move_budget = 1.0
-        self._turn_acc = 0.0
+        """One brain step (simultaneous update).
 
+        Every synapse reads the same snapshot - this step's sensor values and
+        the neuron values left by the previous step - and all effects are
+        summed before anything changes. So the order of synapses in the list
+        no longer matters, an input is sampled once per step, and the ant
+        makes exactly one move and one turn per step. This is the rule the
+        GPU trainer (gpu_sim.py) implements, so a brain behaves the same in
+        both."""
         if self.DebugBrain:
             self._RunBrainDebug()
-            self._apply_turn()
             return
 
-        # Hot path: no debug branches, no per-synapse len() checks (synapses are
-        # normalized to 6 elements in add_ant), locals cached. This loop runs
-        # ants x synapses times per frame and dominates the sim's CPU time.
-        brain = self.brain
         neurons = self.neurons
-        input_sources = self.InputSources
-        output_dests = self.OutputDestinations
-        num_inputs = len(input_sources)
-        num_neurons = len(neurons)
-        num_outputs = len(output_dests)
+        srcs = self.InputSources
+        n_in = len(srcs)
+        n_neu = len(neurons)
         tanh = math.tanh
+        ivals = [None] * n_in
+        nvals = [tanh(v) for v in neurons]
+        nacc = [0.0] * n_neu
+        move_acc = 0.0
+        turn_acc = 0.0
 
-        for synapseN in brain:
-            if synapseN[0]:
-                val = input_sources[synapseN[1] % num_inputs]()
+        for syn in self.brain:
+            if syn[0]:
+                i = syn[1] % n_in
+                val = ivals[i]
+                if val is None:
+                    val = ivals[i] = srcs[i]()
             else:
-                val = tanh(neurons[synapseN[1] % num_neurons])
-
-            output_value = val * synapseN[5]
-
-            if synapseN[4]:
-                output_dests[synapseN[2] % num_outputs](output_value)
+                val = nvals[syn[1] % n_neu]
+            out = val * syn[5]
+            if syn[4]:
+                if syn[2] & 1:
+                    turn_acc += out
+                else:
+                    move_acc += out
             else:
-                outIdx = synapseN[2] % num_neurons
-                v = neurons[outIdx] + output_value
-                if v > 10.0:
-                    v = 10.0
-                elif v < -10.0:
-                    v = -10.0
-                neurons[outIdx] = v
+                nacc[syn[2] % n_neu] += out
 
-        # Apply neuron decay to prevent indefinite accumulation
-        for i in range(num_neurons):
-            neurons[i] *= 0.9
+        for i in range(n_neu):
+            v = neurons[i] + nacc[i]
+            if v > 10.0:
+                v = 10.0
+            elif v < -10.0:
+                v = -10.0
+            neurons[i] = v * 0.9   # decay so activity fades without input
 
+        self.move(move_acc)
+        self._turn_acc = turn_acc
         self._apply_turn()
 
     def _apply_turn(self):
-        """Apply this step's summed turn output once, clamped. Before this,
-        every synapse into turn() rotated the ant immediately and without
-        limit, so a big brain could spin several radians per step and the
-        order of synapses changed where each move() call pointed."""
+        """Apply this step's summed turn output once, clamped."""
         t = self._turn_acc
         if t > MAX_TURN_PER_STEP:
             t = MAX_TURN_PER_STEP
@@ -471,83 +484,42 @@ class Ant:
             self.direction = (self.direction + t) % TWO_PI
 
     def _RunBrainDebug(self):
-        """Verbose reference implementation of RunBrain, used when brain debug
-        is enabled. Keeps the hot path above free of debug branches."""
-        brain = self.brain
+        """Same rule as RunBrain, printing every synapse (brain debug mode)."""
         neurons = self.neurons
-        input_sources = self.InputSources
-        output_dests = self.OutputDestinations
-        debug = True
-        num_inputs = len(input_sources)
-        num_neurons = len(neurons)
-        num_outputs = len(output_dests)
-
-        for i in range(len(brain)):
-            synapseN = brain[i]
-            if debug:
-                print(f'Synapse: {synapseN}')
-            src = synapseN[0]  # true or false if the source is an input
-            selectorSrc = synapseN[1]  # the selector value
-            selectorDst = synapseN[2]  # the selector value
-            frc = synapseN[3]  # the force value
-            dest = synapseN[4]  # true or false if the destination is an output
-            # Use pre-cached tanh value if available (6th element), otherwise compute
-            normalized_force = synapseN[5] if len(synapseN) > 5 else math.tanh(frc)
-     
-            if debug:
-                print(f'Brain: {i}  src: {"Input" if src else "Neuron Input"}  selectorSrc: {selectorSrc}  selectorDst: {selectorDst}  frc: {frc}  dest: {"Output" if dest else "Neuron Output"}')
-            
-            if src:
-                # get the value from the input source
-                idx = selectorSrc % num_inputs
-                val = input_sources[idx]()
-                if debug:
-                    print(f'Input: {input_sources[idx].__doc__} value: {val}')
+        srcs = self.InputSources
+        n_in = len(srcs)
+        n_neu = len(neurons)
+        ivals = [None] * n_in
+        nvals = [math.tanh(v) for v in neurons]
+        nacc = [0.0] * n_neu
+        outs = [0.0, 0.0]
+        for n, syn in enumerate(self.brain):
+            if syn[0]:
+                i = syn[1] % n_in
+                if ivals[i] is None:
+                    ivals[i] = srcs[i]()
+                val = ivals[i]
+                src_name = srcs[i].__name__
             else:
-                idx = selectorSrc % num_neurons
-                val = neurons[idx]
-                
-                if debug:
-                    print(f'Neuron Input: {idx}  value: {val}')
-                
-                # Use tanh activation function for better neural network behavior
-                val = math.tanh(val)
-
-
-            
-            if debug:
-                print(f'val*frc: {val * frc}')
-
-            output_value = val * normalized_force
-            
-            if dest: # if the destination is an output
-                # set the value to the output destination
-                outIdx = selectorDst % num_outputs
-                output_dests[outIdx](output_value)
-                if debug:
-                    print(f'Output: {output_dests[outIdx].__doc__} value: {output_value}')
-            else: # if the destination is a neuron
-                # set the value to the neuron with proper bounds
-                outIdx = selectorDst % num_neurons
-                neurons[outIdx] += output_value
-                
-                # Clamp neuron values to prevent overflow/underflow
-                if neurons[outIdx] > 10.0:
-                    neurons[outIdx] = 10.0
-                elif neurons[outIdx] < -10.0:
-                    neurons[outIdx] = -10.0
-                    
-                if debug:
-                    print(f'Neuron Output {outIdx} Set to: value: {neurons[outIdx]}')
-            if debug:
-                print('____')
-        # self.energy -= 1
-        if debug:
-            print('-------------------------')
-        
-        # Apply neuron decay to prevent indefinite accumulation
-        for i in range(num_neurons):
-            neurons[i] *= 0.9  # 10% decay per brain cycle
+                i = syn[1] % n_neu
+                val = nvals[i]
+                src_name = f'neuron {i}'
+            out = val * syn[5]
+            if syn[4]:
+                outs[syn[2] & 1] += out
+                dst_name = 'turn' if syn[2] & 1 else 'move'
+            else:
+                nacc[syn[2] % n_neu] += out
+                dst_name = f'neuron {syn[2] % n_neu}'
+            print(f'Synapse {n}: {src_name} = {val:+.3f}  x weight {syn[5]:+.3f}  ->  {dst_name} {out:+.3f}')
+        for i in range(n_neu):
+            v = max(-10.0, min(10.0, neurons[i] + nacc[i]))
+            neurons[i] = v * 0.9
+        print(f'move {outs[0]:+.3f}  turn {outs[1]:+.3f}')
+        print('-------------------------')
+        self.move(outs[0])
+        self._turn_acc = outs[1]
+        self._apply_turn()
 
 
     def randomNum(self):
@@ -749,58 +721,31 @@ class Ant:
         return 0
     
     def move(self, amount):
-        """move() : move the ant in the direction it is facing.
-
-        Per-call amount is clamped to [-0.4, 0.4] cells. A separate per-frame
-        budget (set in RunBrain) caps cumulative movement to 1 cell/frame so
-        many synapses firing into the move output cannot teleport the ant.
+        """move() : walk `amount` cells (clamped to -1..1) in the facing
+        direction. Called once per step with the summed move output.
         Movement is walked in substeps so a diagonal step can't slip between
         perpendicular walls."""
-        # Branch chains instead of max()/min()/abs() builtins: this method can
-        # fire dozens of times per ant per frame, and the call overhead of the
-        # builtins was a measurable share of Pi CPU time.
         if amount > 1.0:
-            self.lastMoveAmount = 1.0
+            amount = 1.0
         elif amount < -1.0:
-            self.lastMoveAmount = -1.0
-        else:
-            self.lastMoveAmount = amount
-
-        # Per-call clamp
-        if amount > 0.8:
-            amount = 0.8
-        elif amount < -0.8:
-            amount = -0.8
-        amount *= 0.5  # max ±0.4 cells per call
+            amount = -1.0
+        self.lastMoveAmount = amount
 
         if self.blockedFront:
             self._bump_turn((random.random() - 0.5) * 0.8)
             return
-
-        # Per-frame cumulative cap: spend from the budget set by RunBrain.
-        budget = self._move_budget
-        if budget <= 0:
+        if amount == 0.0:
             return
-        abs_amount = amount if amount >= 0 else -amount
-        if abs_amount > budget:
-            amount = budget if amount > 0 else -budget
-            abs_amount = budget
 
-        addX = math.cos(self.direction) * amount
-        addY = math.sin(self.direction) * amount
-
-        # Walk in substeps so cell crossings (especially diagonals) check walls
         SUBSTEPS = 2
-        sub_dx = addX / SUBSTEPS
-        sub_dy = addY / SUBSTEPS
-        sub_moved = abs_amount / SUBSTEPS
+        sub_dx = math.cos(self.direction) * amount / SUBSTEPS
+        sub_dy = math.sin(self.direction) * amount / SUBSTEPS
         wall = self.colony.WALL_DENSITY
         terrain = self.colony.terrainGrid
         cw = self.colony.width
         ch = self.colony.height
 
         cx, cy = self.x, self.y
-        moved = 0.0
         for _ in range(SUBSTEPS):
             nx = cx + sub_dx
             ny = cy + sub_dy
@@ -818,22 +763,16 @@ class Ant:
             # Only check terrain when crossing into a new cell
             if int(nx) != int(cx) or int(ny) != int(cy):
                 if terrain.GetVal(int(nx), int(ny)) == wall:
-                    # Hit wall mid-step: stop here, turn, burn the rest of the budget
+                    # Hit a wall mid-step: stop here and deflect
                     self._bump_turn((random.random() - 0.5) * 0.8)
-                    self._move_budget = 0
                     break
 
             cx, cy = nx, ny
-            moved += sub_moved
 
         self.x = cx
         self.y = cy
-        remaining = budget - moved
-        self._move_budget = remaining if remaining > 0.0 else 0.0
         # NOTE: FarthestTraveled is updated once per frame in AntColony.update()
-        # (after RunBrain) instead of per move() call - move() can fire dozens
-        # of times per frame and the hypot was a measurable cost.
-    
+
     def turn(self, direction):
         """turn() : brain output - add to this step's turn (applied once,
         clamped, at the end of the brain pass; see _apply_turn) """
@@ -1465,7 +1404,9 @@ class AntColony:
             # Normalize every synapse to the 6-element format (cached tanh) once
             # at creation, so RunBrain's hot loop never needs a per-synapse
             # len() check. Legacy 5-element synapses get their tanh appended.
-            ant.brain = [s if len(s) > 5 else (s[0], s[1], s[2], s[3], s[4], math.tanh(s[3]))
+            # The cached weight (6th element) is always recomputed, so files
+            # saved under the old tanh rule load correctly.
+            ant.brain = [(s[0], s[1], s[2], s[3], s[4], synapse_weight(s[3]))
                          for s in brain]
         else:
             antID[1] = 'N'
@@ -2321,7 +2262,7 @@ class AntColony:
             else:
                 selectorDst = random.randint(0, len(self.ants[0].neurons) - 1)
             frc = random.uniform(-1, 1)
-            tanh_frc = math.tanh(frc)  # Pre-cache tanh for performance
+            tanh_frc = synapse_weight(frc)  # cached effective weight
             new_synapse = (src, selectorSrc, selectorDst, frc, dest, tanh_frc)
             
             # Insert at random position to avoid always adding at end
@@ -2374,7 +2315,7 @@ class AntColony:
                     selectorDst = random.randint(0, len(self.ants[0].OutputDestinations) - 1)
                 else:
                     selectorDst = random.randint(0, len(self.ants[0].neurons) - 1)
-            tanh_frc = math.tanh(frc)  # Pre-cache tanh for performance
+            tanh_frc = synapse_weight(frc)  # cached effective weight
             brain[idx] = (src, selectorSrc, selectorDst, frc, dest, tanh_frc)
         return brain
 
@@ -3185,7 +3126,7 @@ class AntColony:
         norm = []
         for syn in chosen["brain"]:
             if len(syn) == 5:
-                norm.append([syn[0], syn[1], syn[2], syn[3], syn[4], math.tanh(syn[3])])
+                norm.append([syn[0], syn[1], syn[2], syn[3], syn[4], synapse_weight(syn[3])])
             else:
                 norm.append(list(syn))
         self.monoBrain = norm
@@ -3278,7 +3219,7 @@ class AntColony:
                     norm = []
                     for syn in antBrain:
                         if len(syn) == 5:
-                            norm.append([syn[0], syn[1], syn[2], syn[3], syn[4], math.tanh(syn[3])])
+                            norm.append([syn[0], syn[1], syn[2], syn[3], syn[4], synapse_weight(syn[3])])
                         else:
                             norm.append(syn)
                     valid_loaded_brains.append(norm)

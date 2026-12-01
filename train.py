@@ -49,7 +49,8 @@ SIZE_PENALTY = 0.002     # fitness lost per synapse, so brains stay small
 
 # ---------------------------------------------------------------- brains ---
 def _fix(s):
-    return [bool(s[0]), int(s[1]), int(s[2]), float(s[3]), bool(s[4]), math.tanh(float(s[3]))]
+    w = max(-4.0, min(4.0, float(s[3])))
+    return [bool(s[0]), int(s[1]), int(s[2]), w, bool(s[4]), w]
 
 
 def random_synapse(rng):
@@ -73,7 +74,7 @@ def mutate(brain, rng, max_size):
         for _ in range(rng.choice((1, 1, 2, 3))):
             if b:
                 s = b[rng.randrange(len(b))]
-                s[3] = max(-3.0, min(3.0, s[3] + rng.gauss(0, 0.35)))
+                s[3] = max(-4.0, min(4.0, s[3] + rng.gauss(0, 0.35)))
     elif r < 0.72:
         kind = 'add'
         if len(b) < max_size:

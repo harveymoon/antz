@@ -195,9 +195,9 @@ def _write_json(path, obj):
     os.replace(tmp, path)
 
 
-def save_all(run_id, cfg, gen, pop, hall, rng):
+def save_all(run_id, cfg, gen, pop, hall, rng, stag=None):
     _write_json(os.path.join(OUT_DIR, f'{run_id}.state.json'),
-                {'run_id': run_id, 'cfg': cfg, 'gen': gen, 'pop': pop, 'hall': hall,
+                {'run_id': run_id, 'cfg': cfg, 'gen': gen, 'pop': pop, 'hall': hall, 'stag': stag,
                  'rng': [rng.getstate()[0], list(rng.getstate()[1]), rng.getstate()[2]]})
     # Best-ants format so evaluate.py and main.py --single-brain can read it.
     # "fitness" is benchmark deliveries per 1k steps (NOT the live sim's scale).
@@ -225,6 +225,8 @@ def main_cli():
                     help='old champions (trimmed) mixed into a new run; 0 = start from random only')
     ap.add_argument('--home-sense', action='store_true',
                     help='give ants the built-in direction/distance to the nest (off by default)')
+    ap.add_argument('--stagnate-after', type=int, default=20,
+                    help='generations without a better benchmark score before the islands are shaken up (0 = never)')
     ap.add_argument('--bench-every', type=int, default=5)
     ap.add_argument('--jobs', type=int, default=None)
     a = ap.parse_args()
@@ -236,15 +238,17 @@ def main_cli():
             st = json.load(f)
         run_id, cfg, gen0, pop, hall = st['run_id'], st['cfg'], st['gen'], st['pop'], st['hall']
         rng.setstate((st['rng'][0], tuple(st['rng'][1]), st['rng'][2]))
+        stag = st.get('stag') or {'best': max([h['deliv'] for h in hall] or [0.0]), 'since': 0, 'shake': 0}
         print(f'Resuming {run_id} at generation {gen0}')
     else:
         run_id = 'c' + uuid.uuid4().hex[:7]
         a.pop -= a.pop % a.islands
-        cfg = {'islands': a.islands, 'seed_step': max(1, a.worlds // 2), 'migrate_every': 10,
+        cfg = {'stagnate_after': a.stagnate_after, 'shake_gens': 3, 'islands': a.islands, 'seed_step': max(1, a.worlds // 2), 'migrate_every': 10,
                'pop': a.pop, 'elite': a.elite, 'worlds': a.worlds, 'steps': a.steps, 'ants': a.ants,
                'size': a.size, 'max_synapses': a.max_synapses, 'home_sense': a.home_sense,
                'bench_worlds': 4, 'bench_steps': 3000, 'bench_ants': 200}
         gen0, hall = 0, []
+        stag = {'best': 0.0, 'since': 0, 'shake': 0}
         pop = seed_brains(a.seeds_from_best, cfg['max_synapses'], rng)
         n_seeded = len(pop)
         while len(pop) < cfg['pop']:
@@ -298,6 +302,17 @@ def main_cli():
                 hall.append({'gen': gen, 'brain': pop[best], **bench})
                 hall.sort(key=lambda h: -h['deliv'])
                 del hall[10:]
+                if bench['deliv'] > stag['best'] * 1.03:
+                    stag['best'], stag['since'] = bench['deliv'], -1
+            # Stagnation helper: when the benchmark has not improved for a
+            # while, every island except the leader's breeds with heavy
+            # mutation and extra random brains for a few generations.
+            stag['since'] += 1
+            limit = cfg.get('stagnate_after', 20)
+            if limit and stag['since'] >= limit and stag['shake'] == 0 and n_isl > 1:
+                stag['shake'], stag['since'] = cfg.get('shake_gens', 3), 0
+                print(f'          STAGNATION: no benchmark gain in {limit} generations - shaking up '
+                      f'{n_isl - 1} islands (leader island {best // isl_size} left alone)', flush=True)
 
             secs = time.time() - t0
             rb = res[best]
@@ -322,9 +337,10 @@ def main_cli():
                 elites = [pop[i] for i in idx[:cfg['elite']]]
                 parents = [pop[i] for i in idx[:max(cfg['elite'], isl_size // 3)]]
                 isl_pop, isl_kinds = list(elites), ['elite'] * len(elites)
+                heavy = stag['shake'] > 0 and k != best // isl_size
                 while len(isl_pop) < isl_size:
                     r = rng.random()
-                    if r < 0.04:
+                    if r < (0.20 if heavy else 0.04):
                         child, kind = random_brain(rng, 6, min(20, cfg['max_synapses'])), 'random'
                     elif r < 0.24:
                         child, kind = crossover(rng.choice(parents), rng.choice(parents), rng, cfg['max_synapses']), 'cross'
@@ -335,10 +351,16 @@ def main_cli():
                         if rng.random() < 0.3:
                             child, k2 = mutate(child, rng, cfg['max_synapses'])
                             kind = kind + '+' + k2
+                        if heavy:
+                            for _ in range(rng.randint(2, 5)):
+                                child, _k = mutate(child, rng, cfg['max_synapses'])
+                            kind = 'heavy'
                     isl_pop.append(child)
                     isl_kinds.append(kind)
                 new_pop += isl_pop
                 new_kinds += isl_kinds
+            if stag['shake'] > 0:
+                stag['shake'] -= 1
             # Migration: now and then each island's best brain is copied into
             # the next island, replacing its last child.
             if n_isl > 1 and (gen + 1) % cfg.get('migrate_every', 10) == 0:
@@ -347,7 +369,7 @@ def main_cli():
                     new_pop[dst] = [list(x) for x in pop[isl_order[k][0]]]
                     new_kinds[dst] = 'migrant'
             pop, kinds = new_pop, new_kinds
-            save_all(run_id, cfg, gen + 1, pop, hall, rng)
+            save_all(run_id, cfg, gen + 1, pop, hall, rng, stag)
 
     print(f'\nDone. Champion file: {os.path.join(OUT_DIR, run_id)}.champion.json')
 

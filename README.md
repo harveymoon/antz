@@ -319,3 +319,13 @@ Output goes to `dataSave/colony/`: `<run_id>.log.csv` (one line per
 generation), `<run_id>.state.json` (for `--resume`) and
 `<run_id>.champion.json`, which `evaluate.py` and
 `main.py --single-brain` can load.
+
+## Findings
+
+- **Evolution only cooperates when it has to.** With the built-in
+  direction-to-nest input, trained colonies reached 604 deliveries per 1,000
+  steps on the benchmark without using pheromones at all (identical score
+  with scent switched off). With that input removed, trail-following
+  appeared within 10 generations, and the champion's deliveries fell from
+  225 to 88 without food scent and to 12 without nest scent. If a collective
+  behaviour is not evolving, look for an individual shortcut and remove it.

@@ -133,8 +133,11 @@ def main_cli():
                     help='give ants the built-in direction/distance to the nest (off by default)')
     ap.add_argument('--stagnate-after', type=int, default=20)
     ap.add_argument('--bench-every', type=int, default=5)
+    ap.add_argument('--gpu-share', type=float, default=1.0,
+                    help='share of GPU time to use, e.g. 0.5 = half (runs take twice as long)')
     a = ap.parse_args()
 
+    gpu_sim.GPU_SHARE = max(0.05, min(1.0, a.gpu_share))
     os.makedirs(OUT_DIR, exist_ok=True)
     rng = random.Random()
     if a.resume:

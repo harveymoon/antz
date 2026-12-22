@@ -34,6 +34,11 @@ FOOD_SEARCH_RADIUS = 10
 HIVE_RADIUS = 5.0
 TWO_PI = 2 * math.pi
 
+# Share of the GPU's time the simulator may use (1.0 = flat out). Below 1 the
+# run loop works in short bursts and idles in between, so other programs keep
+# the rest. Set by train_gpu.py --gpu-share.
+GPU_SHARE = 1.0
+
 
 # ------------------------------------------------------------------ worlds ---
 def world_path(seed, size_px, n_ants, tile, pi):
@@ -435,9 +440,17 @@ class Sim:
         self._replenish()
 
     def run(self, steps):
+        import time
+        throttle = GPU_SHARE < 1.0 and self.dev.type == 'cuda'
+        t0 = time.perf_counter()
         with torch.no_grad():
-            for _ in range(steps):
+            for i in range(steps):
                 self.step()
+                if throttle and i % 10 == 9:
+                    torch.cuda.synchronize()
+                    busy = time.perf_counter() - t0
+                    time.sleep(busy * (1.0 / GPU_SHARE - 1.0))
+                    t0 = time.perf_counter()
         return self.results()
 
     def results(self):

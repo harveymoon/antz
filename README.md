@@ -80,9 +80,11 @@ the trained brains by itself (`families.py`):
 
 - Four families of 20 clones share one nest and one scent field. Each has its own color.
 - Every 3,000 steps the families are scored on food brought home. The weakest
-  family's ants take on a slightly mutated copy of the strongest brain, or
+  family's ants take on a slightly mutated copy of the leading brain, or
   (15% of the time) a random brain from the history pool that gets to try for the slot.
-- A family that wins three rounds in a row joins the history pool.
+- Families are rated over their whole life, not one round, so a lucky mutant cannot
+  push out a good brain.
+- The leading family joins the history pool once it wins three rounds in a row.
 - If the colony stops bringing food home for two rounds, the trained brains return
   in a fresh world.
 - Families have no built-in sense of where the nest is, same as in training.

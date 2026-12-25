@@ -6,8 +6,12 @@ family is one brain. All families are scored over the same stretch of time in
 the same world, so luck with terrain and food hits them all alike. At the end
 of every round the weakest family's ants take on a new brain:
 
-  usually   a slightly mutated copy of the strongest family's brain
+  usually   a slightly mutated copy of the leading family's brain
   sometimes a random brain from the history pool, trying for a family slot
+
+One round is a noisy test, so families are rated over their whole life, and a
+newcomer has to do better for several rounds before it can take the lead.
+Breeding from single-round winners made the brains slowly worse.
 
 A family that keeps winning is added to the history pool, so its brain can
 come back later. Everything is saved after each round, and the next start
@@ -29,6 +33,7 @@ STATE_DIR = os.path.join(antz_paths.DATA, 'families')
 
 ROUND_STEPS = 3000        # steps per round
 POOL_CHANCE = 0.15        # how often the free slot goes to a history brain
+RATING_CAUTION = 3        # rounds of 'average' a newcomer's rating starts with
 PICKUP_CREDIT = 0.1       # same as the trainers
 MAX_SYNAPSES = 40
 WINS_FOR_POOL = 3         # round wins in a row that earn a place in the pool
@@ -78,6 +83,7 @@ class Family:
         self.wins = wins            # round wins in a row
         self.rounds = rounds        # rounds survived
         self.score = 0.0            # last round's score
+        self.edge = 0.0             # summed lead over the round average (0.1 = 10% better)
         self.new_round()
 
     def new_round(self):
@@ -91,10 +97,14 @@ class Family:
             return 0.0
         return (self.deliveries + PICKUP_CREDIT * self.pickups) * 20000.0 / self.ant_steps
 
+    def rating(self):
+        """Average lead over the other families, held near 0 while young."""
+        return self.edge / (self.rounds + RATING_CAUTION)
+
     def to_json(self):
         return {'id': self.id, 'brain': self.brain, 'color': list(self.color),
                 'origin': self.origin, 'parent': self.parent, 'wins': self.wins,
-                'rounds': self.rounds, 'score': self.score}
+                'rounds': self.rounds, 'score': self.score, 'edge': self.edge}
 
 
 class FamilyEvolution:
@@ -190,7 +200,7 @@ class FamilyEvolution:
             f.score = f.measure()
             f.rounds += 1
         ranked = sorted(self.families, key=lambda f: f.score, reverse=True)
-        best, worst = ranked[0], ranked[-1]
+        best = ranked[0]
         total = sum(f.score for f in ranked)
         # Timeline point for the families that just played, before the swap
         # (a newcomer has no score yet and would plot as zero).
@@ -217,18 +227,21 @@ class FamilyEvolution:
         elif not failed:
             for f in self.families:
                 f.wins = f.wins + 1 if f is best else 0
-            if best.wins >= WINS_FOR_POOL:
+                f.edge += f.score * len(ranked) / total - 1.0
+            leader = max(ranked, key=Family.rating)
+            worst = min(reversed(ranked), key=Family.rating)  # on a tie, not the leader
+            if best is leader and best.wins >= WINS_FOR_POOL:
                 self._remember(best)
             pick = self._history_pick() if self.rng.random() < POOL_CHANCE else None
             if pick:
                 new = self._make(pick[0], worst.color, pick[1])
             else:
-                brain, kind = train.mutate(best.brain, self.rng, MAX_SYNAPSES)
-                new = self._make(brain, worst.color, kind, parent=best.id)
+                brain, kind = train.mutate(leader.brain, self.rng, MAX_SYNAPSES)
+                new = self._make(brain, worst.color, kind, parent=leader.id)
             self._replace(worst, new)
-            record.update({'best': best.id, 'out': worst.id, 'in': new.id,
+            record.update({'best': best.id, 'leader': leader.id, 'out': worst.id, 'in': new.id,
                            'origin': new.origin, 'parent': new.parent})
-            print(f'[FAMILIES] Round {self.round}: best family {best.id} ({best.score:.0f}), '
+            print(f'[FAMILIES] Round {self.round}: best family {best.id} ({best.score:.0f}), leader {leader.id}, '
                   f'family {worst.id} ({worst.score:.0f}) makes way for {new.id} ({new.origin})')
 
         for f in self.families:
@@ -274,6 +287,7 @@ class FamilyEvolution:
                 f = Family(d['id'], d['brain'], tuple(d['color']), d['origin'],
                            d['parent'], d['wins'], d['rounds'])
                 f.score = d['score']
+                f.edge = d.get('edge', 0.0)
                 fams.append(f)
             if len(fams) < 2:
                 raise ValueError('fewer than two families saved')

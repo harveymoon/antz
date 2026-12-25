@@ -174,6 +174,7 @@ class Ant:
         self.DebugBrain = False
         
         self.Color = []
+        self.family = None  # set when the colony evolves by families (families.py)
         
         # Cached sensor values - computed once per frame for performance
         self._cached_nest_pher_front = 0
@@ -1235,6 +1236,10 @@ class AntColony:
         # switched off (no mutation/crossover/stagnation churn) so a single best
         # brain can be observed in a clean sim. See LoadSingleBrain + Repopulate.
         self.monoBrain = None
+
+        # Evolution by families (families.py). When set, it decides which
+        # brains exist: no per-ant leaderboard, crossover or stagnation churn.
+        self.families = None
         
         self.TopPheromone = 0
 
@@ -2003,6 +2008,10 @@ class AntColony:
                 a.antID[1] = "L"
             return {'ants': len(self.ants), 'probbest': 1}
 
+        if self.families is not None:
+            self.families.populate()
+            return {'ants': len(self.ants), 'probbest': 1}
+
         bestAntNum = len(self.BestAnts)
         leaderboard_not_full = bestAntNum < MAX_LEADERBOARD_SIZE
         
@@ -2543,6 +2552,8 @@ class AntColony:
                     # Event: [step, "deliver", pickup distance from nest in tiles]
                     ant.life_events.append([self.totalSteps, "deliver", int(pickup_distance)])
                     self.statDeliveries += 1
+                    if ant.family is not None:
+                        ant.family.deliveries += 1
                     self.statDeliverDistSum += pickup_distance
                     if pickup_distance > self.statDeliverDistMax:
                         self.statDeliverDistMax = pickup_distance
@@ -2622,6 +2633,8 @@ class AntColony:
                             ant.ClossestFood = [-1,-1]
                             ant.FoodConsumed += 1
                             self.statPickups += 1
+                            if ant.family is not None:
+                                ant.family.pickups += 1
                             ant.life += 250  # Keep ant alive longer to return food
                             # Event: [step, "pickup", distance from nest in tiles]
                             ant.life_events.append([self.totalSteps, "pickup",
@@ -2819,7 +2832,7 @@ class AntColony:
             # Brain color & event list captured once for both the on-disk log
             # and the in-memory lifeline view.
             try:
-                _color = BrainToColor(ant.brain)
+                _color = ant.Color
                 ant_color = [int(_color[0]), int(_color[1]), int(_color[2])]
             except Exception:
                 ant_color = [200, 200, 200]
@@ -2886,7 +2899,7 @@ class AntColony:
             # dedup scan away from the flood of below-minimum deaths.
             board_min = (self.BestAnts[-1]["fitness"]
                          if len(self.BestAnts) >= MAX_LEADERBOARD_SIZE else 0)
-            if antFitness > 0 and (len(self.BestAnts) < MAX_LEADERBOARD_SIZE
+            if self.families is None and antFitness > 0 and (len(self.BestAnts) < MAX_LEADERBOARD_SIZE
                                    or antFitness > board_min):
                 # Check if this brain already exists in BestAnts
                 brain_key = tuple(tuple(gene) for gene in antBrain)
@@ -2936,7 +2949,8 @@ class AntColony:
         # ant later dies, the death path above finds the same brain key and
         # finalizes the entry (death fitness includes the nav/exploration
         # bonuses, so update-if-higher does the right thing).
-        if self.monoBrain is None and self.totalSteps % 500 == 0 and self.ants:
+        if (self.monoBrain is None and self.families is None
+                and self.totalSteps % 500 == 0 and self.ants):
             board = self.BestAnts
             board_full = len(board) >= MAX_LEADERBOARD_SIZE
             board_min = min(e["fitness"] for e in board) if board_full else 0
@@ -3037,13 +3051,16 @@ class AntColony:
                       f'to {d} tiles (epoch top now {self.epochTopFood})')
 
         repop_result = self.Repopulate()
+        if self.families is not None:
+            self.families.step()
         endTime = time.time()
         self.UpdateTime = endTime - startTime
         
         # Check for stagnation and apply evolution adjusters if needed
         # (skipped entirely in monoculture test mode - no evolution).
         steps_since_improvement = self.totalSteps - self.lastLeaderboardChangeStep
-        if self.monoBrain is None and steps_since_improvement >= self.stagnationThreshold:
+        if (self.monoBrain is None and self.families is None
+                and steps_since_improvement >= self.stagnationThreshold):
             self.ApplyEvolutionAdjusters()
         
         # Check for world reset interval
@@ -3857,7 +3874,7 @@ class AntColony:
                     textV = f'{liveMark}Food:{int(ant["food"]):03} Fit:{int(ant["fitness"]):03} ID:{ant["antID"][0]:06},{ant["antID"][1]},{cloneParent}'
                     textV = textV[:55]
                     
-                    antColor = BrainToColor(ant["brain"])
+                    antColor = ant.get("color") or BrainToColor(ant["brain"])
                     antColor = (antColor[0], antColor[1], antColor[2])
                     
                     antType = ant["antID"][1]
@@ -3937,9 +3954,15 @@ class AntColony:
         
         # Take every 10th ant from the best ants (up to 20 ants for performance)
         selectedAnts = []
-        for i in range(0, min(len(sortedAnts), 200), 10):  # Every 10th ant, max 20 ants
+        if self.families is not None:
+            # One line per family slot: keep each color at the same position
+            sortedAnts = sorted(sortedAnts, key=lambda x: x["color"])
+            picks = range(len(sortedAnts))
+        else:
+            picks = range(0, min(len(sortedAnts), 200), 10)  # Every 10th ant, max 20 ants
+        for i in picks:
             ant = sortedAnts[i]
-            antColor = BrainToColor(ant["brain"])
+            antColor = ant.get("color") or BrainToColor(ant["brain"])
             selectedAnts.append({
                 "fitness": ant["fitness"],
                 "color": (int(antColor[0]), int(antColor[1]), int(antColor[2])),
@@ -4072,7 +4095,7 @@ class AntColony:
         ants_sorted = sorted(self.BestAnts, key=lambda a: a.get("fitness", 0), reverse=True)
         for i, ant in enumerate(ants_sorted[:max_rows]):
             row_y = y + pad + i * row_h
-            col = BrainToColor(ant["brain"])
+            col = ant.get("color") or BrainToColor(ant["brain"])
             col = (int(col[0]), int(col[1]), int(col[2]))
             pygame.draw.rect(screen, col, (x + 6, row_y + 4, 14, 14))
             text = font.render(f'{int(ant.get("fitness", 0)):>7}  ID:{ant["antID"][0]}', True, (255, 255, 255))
@@ -4333,6 +4356,10 @@ class AntColony:
                 pass
 
         # Update fitness history snapshot when saving
+        # (families add one per round instead, and save their own state)
+        if self.families is not None:
+            self.families.save()
+            return
         self.updateFitnessHistory()
         
         # Note: Duplicates are prevented at insertion time in update()
@@ -4663,6 +4690,12 @@ class Game:
                             help='No curriculum: food at full distance from the start, no drops near the nest')
         parser.add_argument('--single-brain', type=str, default=None, metavar='FILE',
                             help='Monoculture test: seed ALL ants with one brain from this best-ants JSON file and disable evolution')
+        parser.add_argument('--families', type=int, nargs='?', const=4, default=0, metavar='N',
+                            help='Evolve N families of clones (default 4) that start from GPU-trained brains; --pi --load does this too')
+        parser.add_argument('--colony', type=str, default=None, metavar='FILE',
+                            help='GPU-trained colony file for --families (default: every file in colonies/)')
+        parser.add_argument('--fresh-families', action='store_true',
+                            help='Ignore the saved families and start again from the trained brains')
         parser.add_argument('--brain-rank', type=int, default=0,
                             help='Which ranked brain to use from --single-brain (0=highest fitness)')
         parser.add_argument('--profile', type=int, default=0, metavar='N',
@@ -4890,7 +4923,23 @@ class Game:
         if args.full_distance:
             self.antColony.curriculumEnabled = False
             print('[SIM] Curriculum OFF: food at full distance')
+        use_families = args.families or (4 if args.pi and args.load else 0)
         if args.single_brain:
+            use_families = 0
+        if use_families:
+            # Families are bred without the built-in home compass, as trained.
+            import families
+            self.antColony.homeSenseEnabled = False
+            try:
+                self.antColony.families = families.FamilyEvolution(
+                    self.antColony, use_families, args.colony, args.fresh_families)
+            except RuntimeError as e:
+                print(f'[FAMILIES] {e} - using the old way instead')
+                self.antColony.homeSenseEnabled = not args.no_home_sense
+                use_families = 0
+        if use_families:
+            pass
+        elif args.single_brain:
             self.antColony.LoadSingleBrain(self.maxAnts, args.single_brain, args.brain_rank)
         elif args.load:
             self.antColony.LoadBestAnts( self.maxAnts )
@@ -4905,7 +4954,7 @@ class Game:
         lastPercent = 0
         # Skip the random-ant injection in monoculture mode - the colony must stay
         # pure clones of the single test brain.
-        if self.isPi == False and not self.testMode and not args.single_brain:
+        if self.isPi == False and not self.testMode and not args.single_brain and not use_families:
             newAnts = 500
             #add new ants before training
             print(f'Adding {newAnts} new random ants')

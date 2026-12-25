@@ -32,6 +32,9 @@ python main.py [options]
 | `--load` | Load best ants from saved data files in `dataSave/best/` folder |
 | `--single-brain FILE` | Monoculture test: seed **every** ant with one brain from a best-ants JSON file and disable evolution (no mutation/crossover/stagnation). Lets you watch a single brain forage in a clean sim. |
 | `--brain-rank N` | Which ranked brain to use from `--single-brain` (0 = highest fitness, the default) |
+| `--families [N]` | Living evolution: N families of clones (default 4) share one nest and compete, starting from GPU-trained brains. `--pi --load` does this too |
+| `--colony FILE` | GPU-trained colony file for `--families` (default: every file in `colonies/`) |
+| `--fresh-families` | Ignore the saved families and start again from the trained brains |
 | `--headless` | Run without graphics. Auto-saves every 60 seconds. Press `Ctrl+C` to stop |
 | `--test` | Test mode: 1 ant, 1 FPS, brain debug enabled |
 | `--paths` | Start with trail/path view mode enabled |
@@ -69,6 +72,27 @@ python main.py --test
 # Run on Raspberry Pi
 python main.py --pi --load
 ```
+
+## Living evolution on the Pi (families)
+
+The heavy training runs on the GPU (`train_gpu.py`). The Pi then keeps evolving
+the trained brains by itself (`families.py`):
+
+- Four families of 20 clones share one nest and one scent field. Each has its own color.
+- Every 3,000 steps the families are scored on food brought home. The weakest
+  family's ants take on a slightly mutated copy of the strongest brain, or
+  (15% of the time) a random brain from the history pool that gets to try for the slot.
+- A family that wins three rounds in a row joins the history pool.
+- If the colony stops bringing food home for two rounds, the trained brains return
+  in a fresh world.
+- Families have no built-in sense of where the nest is, same as in training.
+
+Everything is saved after each round to `dataSave/families/` (`state.json`, plus one
+line per round in `rounds.jsonl`), so switching the Pi off loses at most one round.
+
+To give the Pi a new colony, copy the trainer's `dataSave/colony/<id>.champion.json`
+to `colonies/<id>.json`, commit, and `git pull` on the Pi. New brains join the
+history pool; add `--fresh-families` once to start over from them.
 
 ## Timelapse recording
 

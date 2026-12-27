@@ -91,6 +91,10 @@ the trained brains by itself (`families.py`):
 
 Everything is saved after each round to `dataSave/families/` (`state.json`, plus one
 line per round in `rounds.jsonl`), so switching the Pi off loses at most one round.
+The save before it is kept as `state.prev.json` and used if `state.json` is damaged.
+
+On the Pi the world is regenerated (same nest) once 40% of its dirt is dug away.
+Without that, deliveries drop as the world ages.
 
 To give the Pi a new colony, copy the trainer's `dataSave/colony/<id>.champion.json`
 to `colonies/<id>.json`, commit, and `git pull` on the Pi. New brains join the

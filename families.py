@@ -115,6 +115,7 @@ class FamilyEvolution:
         self.rng = rng or random.Random()
         self.round_steps = round_steps
         self.state_path = os.path.join(state_dir, 'state.json')
+        self.backup_path = os.path.join(state_dir, 'state.prev.json')
         self.log_path = os.path.join(state_dir, 'rounds.jsonl')
         self.trained = trained_brains(colony_file)
         self.pool = []              # winners bred here: {'brain', 'label', 'score'}
@@ -148,13 +149,23 @@ class FamilyEvolution:
         ant.antID[2] = fam.id
 
     def populate(self):
-        """Refill the colony, always into the smallest family."""
+        """Bring the colony to maxAnts: add to the smallest family, or remove
+        from the largest when the limit has dropped. Waiting for deaths would
+        not shrink it: well-fed ants can live for a very long time."""
         c = self.colony
-        if len(c.ants) >= c.maxAnts:
+        if len(c.ants) == c.maxAnts:
             return
         count = {f.id: 0 for f in self.families}
         for a in c.ants:
             count[a.family.id] += 1
+        while len(c.ants) > c.maxAnts:
+            fam = max(self.families, key=lambda f: count[f.id])
+            # Shortest life left goes first; the ant on the brain view stays.
+            ant = min((a for a in c.ants if a.family is fam), key=lambda a: (a.DebugBrain, a.life))
+            if ant.recorded:
+                c._finalizeRecordPath(ant)
+            c.ants.remove(ant)
+            count[fam.id] -= 1
         while len(c.ants) < c.maxAnts:
             fam = min(self.families, key=lambda f: count[f.id])
             self._dress(c.add_ant(brain=fam.brain, startP=c.hivePos), fam)
@@ -269,6 +280,8 @@ class FamilyEvolution:
                 json.dump(state, fh)
                 fh.flush()
                 os.fsync(fh.fileno())
+            if os.path.exists(self.state_path):
+                os.replace(self.state_path, self.backup_path)
             os.replace(tmp, self.state_path)
             if record:
                 with open(self.log_path, 'a') as fh:
@@ -277,10 +290,14 @@ class FamilyEvolution:
             print(f'[FAMILIES] Could not save: {e}')
 
     def _load(self):
-        if not os.path.exists(self.state_path):
+        """The last save, or the one before it if that is missing or damaged."""
+        return self._load_file(self.state_path) or self._load_file(self.backup_path)
+
+    def _load_file(self, path):
+        if not os.path.exists(path):
             return False
         try:
-            with open(self.state_path) as fh:
+            with open(path) as fh:
                 s = json.load(fh)
             fams = []
             for d in s['families'][:self.n]:
@@ -295,9 +312,9 @@ class FamilyEvolution:
                      'score': p['score']} for p in s['pool']]
             next_id, rnd, normal = int(s['next_id']), int(s['round']), float(s['normal'])
         except (OSError, ValueError, KeyError, TypeError, IndexError) as e:
-            print(f'[FAMILIES] Saved families unreadable ({e})')
+            print(f'[FAMILIES] {os.path.basename(path)} is unreadable ({e})')
             try:
-                os.replace(self.state_path, self.state_path + '.bad')
+                os.replace(path, path + '.bad')
             except OSError:
                 pass
             return False

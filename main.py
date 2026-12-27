@@ -1203,7 +1203,10 @@ class AntColony:
         # In-memory ring buffer of recent death records for the L-key lifeline view.
         # Capped to bound memory; older entries drop off.
         self.deathLifeRecords = []
-        self.deathLifeMax = 5000
+        self.deathLifeMax = 500 if isPi else 5000
+        # Well-fed ants can live for days, and each keeps a list of its pickups
+        # and deliveries. The Pi keeps only the newest ones (0 = keep all).
+        self.lifeEventsMax = 200 if isPi else 0
 
         # Per-death log: one JSONL line per ant death for post-hoc analysis.
         # Format per line: {step, antID, food_consumed, lifespan, fitness_final,
@@ -2448,9 +2451,9 @@ class AntColony:
         # Update battery level for Pi mode every 10 seconds
         current_time = time.time()
         if PISUGAR_AVAILABLE and (current_time - self.lastBatteryUpdate) >= self.batteryUpdateInterval:
+            self.lastBatteryUpdate = current_time  # before the read, so a failure also waits 10 s
             try:
                 self.batteryLevel = pisugar.get_battery_level()
-                self.lastBatteryUpdate = current_time
             except Exception as e:
                 print(f"Error getting battery level: {e}")
                 self.batteryLevel = 0
@@ -2551,6 +2554,8 @@ class AntColony:
                         ant.foodPickupPos = None  # Reset for next trip
                     # Event: [step, "deliver", pickup distance from nest in tiles]
                     ant.life_events.append([self.totalSteps, "deliver", int(pickup_distance)])
+                    if self.lifeEventsMax and len(ant.life_events) > self.lifeEventsMax:
+                        del ant.life_events[:self.lifeEventsMax // 2]
                     self.statDeliveries += 1
                     if ant.family is not None:
                         ant.family.deliveries += 1
@@ -3080,7 +3085,9 @@ class AntColony:
         # Reset the world once the ants have dug away enough of the dirt
         # (remaining diggable soil below dirtResetRemainingFrac of the start:
         # 6% on desktop, 60% on Pi). Same 500-step cadence, cheap scan.
-        elif self.totalSteps % 500 == 0 and self.initialDirt > 0:
+        # Must be its own `if`: as an `elif` of the wall check it never ran,
+        # because every world has walls.
+        if self.totalSteps % 500 == 0 and self.initialDirt > 0:
             current_dirt = self._sumDirt()
             if current_dirt < self.initialDirt * self.dirtResetRemainingFrac:
                 pct_gone = 100 * (1 - current_dirt / self.initialDirt)
@@ -5301,8 +5308,8 @@ class Game:
             ###
             
             # Adaptive ant count based on FPS (skip in test mode)
-            if self.testMode:
-                pass  # Keep maxAnts at 1 in test mode
+            if self.testMode or fps == 0:
+                pass  # Test mode keeps 1 ant; fps is 0 until the first 10 frames are timed
             else:
                 # Calculate deviation from target FPS
                 fps_deviation = fps - self.targetFps
